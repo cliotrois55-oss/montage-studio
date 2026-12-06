@@ -1,4 +1,5 @@
 import { loadMediaFile } from '../lib/storage';
+import { aacTrackToMp4, readAacTrack } from './isoAudio';
 
 /** URL d'objet et AudioBuffer décodés, mis en cache par média. */
 
@@ -38,6 +39,15 @@ function getDecodeCtx(): AudioContext {
   return decodeCtx;
 }
 
+/** Retire l'amorce du début d'un son décodé. */
+function trimStart(ctx: BaseAudioContext, buf: AudioBuffer, seconds: number): AudioBuffer {
+  const skip = Math.round(seconds * buf.sampleRate);
+  if (skip <= 0 || skip >= buf.length) return buf;
+  const out = ctx.createBuffer(buf.numberOfChannels, buf.length - skip, buf.sampleRate);
+  for (let c = 0; c < buf.numberOfChannels; c++) out.copyToChannel(buf.getChannelData(c).subarray(skip), c);
+  return out;
+}
+
 /** Décode la piste audio d'un média (null s'il n'en a pas ou si le décodage échoue). */
 export function mediaAudio(id: string): Promise<AudioBuffer | null> {
   let p = audio.get(id);
@@ -45,6 +55,16 @@ export function mediaAudio(id: string): Promise<AudioBuffer | null> {
     p = (async () => {
       const blob = await mediaBlob(id);
       if (!blob) return null;
+      // Son AAC d'un MP4/MOV : extrait seul (indispensable pour les MOV sur Safari, et plus léger en mémoire)
+      const track = await readAacTrack(blob);
+      if (track) {
+        try {
+          const ctx = getDecodeCtx();
+          return trimStart(ctx, await ctx.decodeAudioData(await aacTrackToMp4(blob, track)), track.skip);
+        } catch {
+          // on retente avec le fichier entier
+        }
+      }
       try {
         const data = await blob.arrayBuffer();
         return await getDecodeCtx().decodeAudioData(data);

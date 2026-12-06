@@ -3,7 +3,7 @@ import { saveMediaFile } from '../lib/storage';
 import type { MediaAsset } from '../lib/types';
 import { convertToMp4 } from './ffmpeg';
 import { mediaAudio, primeMedia } from './mediaCache';
-import { createHiddenVideo, disposeVideo } from './videoHost';
+import { createHiddenVideo, disposeVideo, isAppleWebKit } from './videoHost';
 
 export const PEAKS_PER_SECOND = 20;
 const THUMB_COUNT = 8;
@@ -61,7 +61,10 @@ async function probe(blob: Blob): Promise<Probe | null> {
   const url = URL.createObjectURL(blob);
   const video = createHiddenVideo();
   video.src = url;
-  const ev = await once(video, ['loadeddata', 'error'], 15000);
+  let ev = await once(video, ['loadeddata', 'error'], 15000);
+  // iPhone en mode économie d'énergie : l'image n'est chargée qu'au prochain geste. Safari lit
+  // les formats de l'iPhone, on se contente donc des métadonnées (dimensions connues).
+  if (ev === 'timeout' && isAppleWebKit() && video.readyState >= 1) ev = 'loadeddata';
   if (ev !== 'loadeddata' || video.videoWidth === 0 || video.videoHeight === 0) {
     release(video, url);
     return null;

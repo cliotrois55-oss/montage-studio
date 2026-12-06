@@ -30,7 +30,7 @@ Tes vidéos ne quittent jamais ton ordinateur : rien n'est envoyé en ligne. Tou
 
 ## Navigateurs et limites
 
-- **Recommandé : Google Chrome ou Microsoft Edge récents, sur ordinateur.** Safari 17 et plus fonctionne aussi. Sur téléphone, tout marche mais l'export est plus lent.
+- **Recommandé : Google Chrome ou Microsoft Edge récents, sur ordinateur.** Safari 17 et plus fonctionne aussi. Sur téléphone, tout marche mais l'export est plus lent. Sur iPhone, les vidéos de la pellicule s'importent directement (son compris) ; le premier export de la session peut prendre 30 secondes de plus, le temps de charger le moteur audio.
 - **Taille des rushs** : l'app est confortable jusqu'à environ 10 minutes de rushs par projet. Les vidéos HEVC d'iPhone que le navigateur ne sait pas lire sont converties à l'import ; cette conversion se fait dans le navigateur et devient lente ou impossible au-delà d'environ 1 Go par fichier (sur iPhone : Réglages › Appareil photo › Formats › « Le plus compatible » évite la conversion).
 - **Espace disque** : les rushs sont copiés dans le stockage du navigateur. Supprime les anciens projets depuis la liste pour libérer de la place.
 - **Sous-titres** : français ou anglais. La première génération télécharge le modèle Whisper (une connexion internet est nécessaire une seule fois). Compte à peu près la durée de la vidéo pour la transcription sur un ordinateur récent.

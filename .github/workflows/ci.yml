@@ -29,12 +29,12 @@ jobs:
       - run: npm ci
       - name: Lint (zéro avertissement)
         run: npm run lint
+      - name: Vidéos de test
+        run: npm run fixtures
       - name: Tests unitaires
         run: npm test
       - name: Build
         run: npm run build
-      - name: Vidéos de test
-        run: npm run fixtures
       - name: Navigateur Chrome
         run: npx playwright install --with-deps chrome
       - name: Tests de bout en bout

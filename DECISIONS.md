@@ -51,19 +51,21 @@ Chaque fois que le cahier des charges laissait un choix ouvert, voici ce qui a �
 ## Import
 
 30. **Un rush est converti seulement si le navigateur ne sait pas le lire** (souvent le HEVC des iPhone sur Chrome Windows ou Firefox) : MP4 H.264/AAC, au plus 1920 px de côté, qualité CRF 20. La conversion a lieu une seule fois, à l'import, avec progression et bouton Annuler.
-31. **Vignettes** : 8 images réparties sur la durée, 120 px de haut. **Forme d'onde** : 20 valeurs par seconde, gardées dans le projet.
+31. **Safari sur iPhone ne charge que les métadonnées d'une vidéo** tant qu'elle n'a jamais été lue. Chaque vidéo cachée (import, aperçu, export) est donc « amorcée » par un play() suivi aussitôt de pause(). En mode économie d'énergie, où iOS refuse cette lecture, l'import se contente des métadonnées et l'amorçage est retenté au prochain appui sur l'écran.
+32. **Le son des MOV d'iPhone** : Safari ne sait pas décoder le son d'un fichier MOV. Le son AAC est donc extrait directement du conteneur (sans ffmpeg, en ne lisant que les trames audio), recopié tel quel dans un petit MP4 audio, puis décodé. L'amorce de l'encodeur indiquée par la liste d'édition est retirée, pour que le son reste calé sur l'image. Ce chemin sert aussi sur les autres navigateurs : il évite de charger toute la vidéo en mémoire.
+33. **Vignettes** : 8 images réparties sur la durée, 120 px de haut. **Forme d'onde** : 20 valeurs par seconde, gardées dans le projet.
 
 ## Stockage
 
-32. **Rushs et prises de voix dans OPFS**, sinon dans IndexedDB (Safari ancien, navigation privée). Projet en JSON dans IndexedDB, avec un résumé séparé pour afficher vite la liste.
-33. **Sauvegarde automatique** 0,5 s après chaque modification (après la fin d'un glisser), et immédiatement quand l'onglet passe en arrière-plan ou se ferme. Le dernier projet ouvert est rouvert au rechargement.
-34. **Une vidéo retirée de la médiathèque reste stockée tant qu'on peut annuler.** Les fichiers qui ne servent plus à aucun projet sont nettoyés au retour à la liste des projets.
-35. **L'app demande un stockage « persistant »** pour que le navigateur n'efface pas les rushs quand l'espace manque.
+34. **Rushs et prises de voix dans OPFS**, sinon dans IndexedDB (Safari ancien, navigation privée). Projet en JSON dans IndexedDB, avec un résumé séparé pour afficher vite la liste.
+35. **Sauvegarde automatique** 0,5 s après chaque modification (après la fin d'un glisser), et immédiatement quand l'onglet passe en arrière-plan ou se ferme. Le dernier projet ouvert est rouvert au rechargement.
+36. **Une vidéo retirée de la médiathèque reste stockée tant qu'on peut annuler.** Les fichiers qui ne servent plus à aucun projet sont nettoyés au retour à la liste des projets.
+37. **L'app demande un stockage « persistant »** pour que le navigateur n'efface pas les rushs quand l'espace manque.
 
 ## Interface
 
-36. **Palette** du cahier des charges, gardée telle quelle : fond #1D2230, panneaux #262C3C, séparations #353C4F, texte #ECE8E1, accent doré #E2B45E, rouge #E5484D. Textes secondaires éclaircis (#A3A9B6 et #979EAF) et rouge plus profond (#D13A3F) sous le texte blanc, pour un contraste AA partout. Couleurs de clips : bleu ardoise (vidéo), bordeaux (voix), olive (texte), vert d'eau (sous-titres).
-37. **Élément mémorable** : l'enregistrement de la voix. Pastille rouge « Enregistrer la voix » ; pendant la prise, la barre de transport devient rouge, le bouton devient un carré d'arrêt avec un halo qui pulse, le chrono défile, une forme d'onde blanche défile en direct sous l'aperçu et se dessine aussi sur la piste voix ; gros compte à rebours 3-2-1 sur l'aperçu. Le reste de l'interface reste sobre.
-38. **Sur téléphone**, les panneaux s'ouvrent par-dessus l'aperçu depuis la barre d'onglets du bas (Vidéos, Textes, Sous-titres, Réglages). Le bouton d'enregistrement reste toujours visible sous l'aperçu.
-39. **Sur ordinateur**, les colonnes et la timeline se redimensionnent à la souris ou au clavier (flèches sur la poignée).
-40. **Le site n'envoie rien en ligne.** Seuls téléchargements : le modèle Whisper (Hugging Face), une seule fois.
+38. **Palette** du cahier des charges, gardée telle quelle : fond #1D2230, panneaux #262C3C, séparations #353C4F, texte #ECE8E1, accent doré #E2B45E, rouge #E5484D. Textes secondaires éclaircis (#A3A9B6 et #979EAF) et rouge plus profond (#D13A3F) sous le texte blanc, pour un contraste AA partout. Couleurs de clips : bleu ardoise (vidéo), bordeaux (voix), olive (texte), vert d'eau (sous-titres).
+39. **Élément mémorable** : l'enregistrement de la voix. Pastille rouge « Enregistrer la voix » ; pendant la prise, la barre de transport devient rouge, le bouton devient un carré d'arrêt avec un halo qui pulse, le chrono défile, une forme d'onde blanche défile en direct sous l'aperçu et se dessine aussi sur la piste voix ; gros compte à rebours 3-2-1 sur l'aperçu. Le reste de l'interface reste sobre.
+40. **Sur téléphone**, les panneaux s'ouvrent par-dessus l'aperçu depuis la barre d'onglets du bas (Vidéos, Textes, Sous-titres, Réglages). Le bouton d'enregistrement reste toujours visible sous l'aperçu.
+41. **Sur ordinateur**, les colonnes et la timeline se redimensionnent à la souris ou au clavier (flèches sur la poignée).
+42. **Le site n'envoie rien en ligne.** Seuls téléchargements : le modèle Whisper (Hugging Face), une seule fois.
