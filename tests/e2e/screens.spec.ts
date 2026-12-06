@@ -75,7 +75,7 @@ test('captures téléphone', async ({ browser }) => {
   await page.waitForTimeout(300);
   await page.screenshot(shot('mobile-editor'));
   const tabs = page.getByRole('navigation', { name: 'Outils' });
-  await tabs.getByRole('button', { name: 'Vidéos' }).click();
+  await tabs.getByRole('button', { name: 'Médias' }).click();
   await page.screenshot(shot('mobile-videos'));
   await tabs.getByRole('button', { name: 'Textes' }).click();
   await page.screenshot(shot('mobile-textes'));

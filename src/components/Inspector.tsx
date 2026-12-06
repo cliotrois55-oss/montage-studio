@@ -155,14 +155,36 @@ function VideoSection({ project, clip }: { project: Project; clip: VideoClip }) 
 }
 
 function VoiceSection({ clip }: { clip: VoiceClip }) {
+  const isMusic = clip.track === 'music';
   return (
     <section className="inspector-section">
-      <h3>Voix off</h3>
+      <h3>{isMusic ? 'Musique' : 'Voix off'}</h3>
       <p className="hint">
-        Commence à {formatTimecode(clip.start)}, dure {formatDuration(clipLength(clip))}. Glisse-la sur la timeline pour la déplacer.
+        Commence à {formatTimecode(clip.start)}, dure {formatDuration(clipLength(clip))}. Glisse-{isMusic ? 'le' : 'la'} sur la timeline pour {isMusic ? 'le' : 'la'} déplacer.
+        {isMusic ? ' Le son baisse en fondu à la fin de la vidéo.' : ''}
       </p>
+      <div className="segmented" role="group" aria-label="Piste du son">
+        {(
+          [
+            ['voice', 'Voix off'],
+            ['music', 'Musique'],
+          ] as const
+        ).map(([track, label]) => (
+          <button
+            key={track}
+            type="button"
+            aria-pressed={clip.track === track}
+            onClick={() => {
+              updateVoice(clip.id, (c) => ({ ...c, track }));
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <p className="hint">Les sous-titres « Voix off » n’écoutent que la piste Voix.</p>
       <Slider
-        label="Volume de la prise"
+        label={isMusic ? 'Volume du morceau' : 'Volume de la prise'}
         value={clip.volume}
         min={0}
         max={2}
@@ -222,6 +244,17 @@ export function ProjectSettings({ project }: { project: Project }) {
           testId="volume-voice"
           onChange={(v) => {
             apply((p) => ({ ...p, audio: { ...p.audio, voiceVolume: v } }));
+          }}
+        />
+        <Slider
+          label="Musique"
+          value={project.audio.musicVolume}
+          min={0}
+          max={2}
+          step={0.05}
+          testId="volume-music"
+          onChange={(v) => {
+            apply((p) => ({ ...p, audio: { ...p.audio, musicVolume: v } }));
           }}
         />
       </section>

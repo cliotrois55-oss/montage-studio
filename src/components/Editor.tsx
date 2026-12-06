@@ -19,7 +19,7 @@ import { TopBar } from './TopBar';
 export type MobileTab = 'medias' | 'textes' | 'soustitres' | 'reglages' | null;
 
 const TABS: { id: Exclude<MobileTab, null>; label: string; icon: IconName }[] = [
-  { id: 'medias', label: 'Vidéos', icon: 'film' },
+  { id: 'medias', label: 'Médias', icon: 'film' },
   { id: 'textes', label: 'Textes', icon: 'text' },
   { id: 'soustitres', label: 'Sous-titres', icon: 'captions' },
   { id: 'reglages', label: 'Réglages', icon: 'sliders' },

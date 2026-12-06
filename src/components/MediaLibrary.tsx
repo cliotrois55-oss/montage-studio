@@ -1,10 +1,19 @@
 import { useRef, useState } from 'react';
 import { CancelledError } from '../engine/ffmpeg';
-import { ACCEPTED_VIDEO, importVideo, isVideoFile, UndecodableError, UnsupportedFileError, type ImportProgress } from '../engine/importMedia';
+import {
+  ACCEPTED_MEDIA,
+  importAudio,
+  importVideo,
+  isAudioFile,
+  isVideoFile,
+  UndecodableError,
+  UnsupportedFileError,
+  type ImportProgress,
+} from '../engine/importMedia';
 import { isQuotaError } from '../lib/storage';
 import { formatDuration } from '../lib/timecode';
 import { usedMediaIds } from '../lib/project';
-import { addMediaToProject, appendVideoClip, removeMedia } from '../store/actions';
+import { addAudioToProject, addMediaToProject, addMusicClip, appendVideoClip, removeMedia } from '../store/actions';
 import { useProject } from '../store/editor';
 import { notify } from '../store/notices';
 import { ConfirmDialog } from './Dialog';
@@ -18,6 +27,8 @@ const STAGE_LABEL: Record<ImportProgress['stage'], string> = {
 };
 
 export const MEDIA_DRAG_TYPE = 'application/x-montage-media';
+/** Présent en plus quand l'élément glissé est un son (lisible pendant le survol, contrairement à l'identifiant). */
+export const AUDIO_DRAG_TYPE = 'application/x-montage-audio';
 
 export function MediaLibrary({ onClose }: { onClose: () => void }) {
   const project = useProject();
@@ -28,13 +39,14 @@ export function MediaLibrary({ onClose }: { onClose: () => void }) {
   const abortRef = useRef<AbortController | null>(null);
 
   if (!project) return null;
-  const videos = project.media.filter((m) => m.kind === 'video');
+  const items = project.media.filter((m) => m.kind === 'video' || m.imported);
+  const toRemoveMedia = toRemove ? project.media.find((m) => m.id === toRemove) : undefined;
   const used = usedMediaIds(project);
 
   const importFiles = async (files: File[]) => {
     const list = files.filter((f) => {
-      if (isVideoFile(f)) return true;
-      notify({ tone: 'error', title: `« ${f.name} » n’est pas une vidéo.`, help: 'Choisis un fichier MP4, MOV ou WebM.' });
+      if (isVideoFile(f) || isAudioFile(f)) return true;
+      notify({ tone: 'error', title: `« ${f.name} » n’est ni une vidéo ni un son.`, help: 'Choisis une vidéo MP4, MOV ou WebM, ou un son MP3, M4A ou WAV.' });
       return false;
     });
     if (!list.length) return;
@@ -44,6 +56,13 @@ export function MediaLibrary({ onClose }: { onClose: () => void }) {
       const file = list[i];
       if (!file || ctrl.signal.aborted) break;
       try {
+        if (isAudioFile(file)) {
+          const sound = await importAudio(file, (progress) => {
+            setQueue({ name: file.name, progress, remaining: list.length - i - 1 });
+          });
+          addAudioToProject(sound);
+          continue;
+        }
         const asset = await importVideo(
           file,
           (progress) => {
@@ -58,7 +77,9 @@ export function MediaLibrary({ onClose }: { onClose: () => void }) {
           notify({ tone: 'error', title: 'Le stockage est plein : la vidéo n’a pas été ajoutée.', help: 'Supprime d’anciens projets ou des rushs inutilisés, puis réessaie.' });
           break;
         }
-        if (e instanceof UnsupportedFileError || e instanceof UndecodableError) {
+        if (e instanceof UndecodableError && isAudioFile(file)) {
+          notify({ tone: 'error', title: `« ${file.name} » n’a pas pu être lu.`, help: 'Le fichier est peut-être abîmé ou protégé. Exporte-le à nouveau en MP3, puis réimporte-le.' });
+        } else if (e instanceof UnsupportedFileError || e instanceof UndecodableError) {
           notify({ tone: 'error', title: e.message, help: 'Sur iPhone, choisis Réglages › Appareil photo › Formats › « Le plus compatible », ou exporte la vidéo en MP4.' });
         } else if (e instanceof RangeError || (e instanceof Error && /memory|mémoire|allocation/i.test(e.message))) {
           notify({ tone: 'error', title: `« ${file.name} » est trop lourde pour être convertie dans le navigateur.`, help: 'Coupe-la en plusieurs morceaux sur ton téléphone, ou exporte-la en 1080p, puis réimporte-la.' });
@@ -99,7 +120,7 @@ export function MediaLibrary({ onClose }: { onClose: () => void }) {
       }}
     >
       <div className="panel-head">
-        <h2>Vidéos</h2>
+        <h2>Médias</h2>
         <div className="row">
           <button type="button" className="btn btn-sm" onClick={() => inputRef.current?.click()} disabled={!!queue}>
             <Icon name="upload" size={16} />
@@ -119,7 +140,7 @@ export function MediaLibrary({ onClose }: { onClose: () => void }) {
         <input
           ref={inputRef}
           type="file"
-          accept={ACCEPTED_VIDEO}
+          accept={ACCEPTED_MEDIA}
           multiple
           hidden
           data-testid="file-input"
@@ -156,48 +177,56 @@ export function MediaLibrary({ onClose }: { onClose: () => void }) {
             ) : null}
           </div>
         ) : null}
-        {videos.length === 0 && !queue ? (
+        {items.length === 0 && !queue ? (
           <div className="dropzone">
             <Icon name="film" size={28} />
             <strong>Glisse tes vidéos ici pour commencer</strong>
-            <span>MP4, MOV ou WebM. Elles restent sur cet appareil.</span>
+            <span>Vidéos MP4, MOV ou WebM, musique MP3. Tout reste sur cet appareil.</span>
             <button type="button" className="btn btn-primary" onClick={() => inputRef.current?.click()}>
-              Choisir des vidéos
+              Choisir des fichiers
             </button>
           </div>
         ) : (
-          <ul className="media-list" aria-label="Vidéos importées">
-            {videos.map((m) => (
+          <ul className="media-list" aria-label="Médias importés">
+            {items.map((m) => (
               <li
                 key={m.id}
                 className="media-item"
                 draggable
                 onDragStart={(e) => {
                   e.dataTransfer.setData(MEDIA_DRAG_TYPE, m.id);
+                  if (m.kind === 'audio') e.dataTransfer.setData(AUDIO_DRAG_TYPE, m.id);
                   e.dataTransfer.effectAllowed = 'copy';
                 }}
               >
-                <div className="media-thumb" style={m.thumbnails[0] ? { backgroundImage: `url(${m.thumbnails[0]})` } : undefined}>
-                  <span className="dur tnum">{formatDuration(m.duration)}</span>
-                </div>
+                {m.kind === 'audio' ? (
+                  <div className="media-thumb media-thumb-audio">
+                    <Icon name="music" size={22} />
+                    <span className="dur tnum">{formatDuration(m.duration)}</span>
+                  </div>
+                ) : (
+                  <div className="media-thumb" style={m.thumbnails[0] ? { backgroundImage: `url(${m.thumbnails[0]})` } : undefined}>
+                    <span className="dur tnum">{formatDuration(m.duration)}</span>
+                  </div>
+                )}
                 <div style={{ minWidth: 0 }}>
                   <div className="media-name" title={m.name}>
                     {m.name}
                   </div>
                   <div className="media-meta">
-                    {m.width}×{m.height}
-                    {m.hasAudio ? '' : ', sans son'}
-                    {used.has(m.id) ? '' : ', non utilisée'}
+                    {m.kind === 'audio' ? (used.has(m.id) ? 'Son' : 'Son, non utilisé') : null}
+                    {m.kind === 'video' ? `${m.width}×${m.height}${m.hasAudio ? '' : ', sans son'}${used.has(m.id) ? '' : ', non utilisée'}` : null}
                   </div>
                 </div>
                 <div className="row" style={{ gap: 2 }}>
                   <button
                     type="button"
                     className="btn btn-ghost btn-icon btn-sm"
-                    aria-label={`Ajouter « ${m.name} » à la fin du montage`}
-                    title="Ajouter au montage"
+                    aria-label={m.kind === 'audio' ? `Ajouter « ${m.name} » à la piste Musique` : `Ajouter « ${m.name} » à la fin du montage`}
+                    title={m.kind === 'audio' ? 'Ajouter à la piste Musique' : 'Ajouter au montage'}
                     onClick={() => {
-                      appendVideoClip(m.id);
+                      if (m.kind === 'audio') addMusicClip(m.id);
+                      else appendVideoClip(m.id);
                     }}
                   >
                     <Icon name="plus" size={16} />
@@ -221,9 +250,13 @@ export function MediaLibrary({ onClose }: { onClose: () => void }) {
       </div>
       {toRemove ? (
         <ConfirmDialog
-          title="Retirer cette vidéo ?"
-          message="Elle sera retirée de la médiathèque et tous ses clips seront enlevés du montage. Tu pourras annuler avec Ctrl+Z."
-          confirmLabel="Retirer la vidéo"
+          title={toRemoveMedia?.kind === 'audio' ? 'Retirer ce son ?' : 'Retirer cette vidéo ?'}
+          message={
+            toRemoveMedia?.kind === 'audio'
+              ? 'Il sera retiré de la médiathèque et tous ses clips seront enlevés du montage. Tu pourras annuler avec Ctrl+Z.'
+              : 'Elle sera retirée de la médiathèque et tous ses clips seront enlevés du montage. Tu pourras annuler avec Ctrl+Z.'
+          }
+          confirmLabel={toRemoveMedia?.kind === 'audio' ? 'Retirer le son' : 'Retirer la vidéo'}
           danger
           onConfirm={confirmRemove}
           onCancel={() => {

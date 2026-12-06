@@ -10,14 +10,15 @@ export interface EnvelopePoint {
  * Enveloppe de gain d'un segment audio [start, end] avec fondus courts d'entrée et de sortie.
  * Le fondu est raccourci si le segment est très court.
  */
-export function envelopePoints(start: number, end: number, gain: number, fade = AUTO_FADE): EnvelopePoint[] {
+export function envelopePoints(start: number, end: number, gain: number, fade = AUTO_FADE, fadeOut = fade): EnvelopePoint[] {
   const len = Math.max(0, end - start);
   if (len === 0) return [];
-  const f = Math.min(fade, len / 2);
+  const fi = Math.min(fade, len / 2);
+  const fo = Math.min(fadeOut, len / 2);
   return [
     { t: start, v: 0 },
-    { t: start + f, v: gain },
-    { t: end - f, v: gain },
+    { t: start + fi, v: gain },
+    { t: end - fo, v: gain },
     { t: end, v: 0 },
   ];
 }
@@ -46,6 +47,9 @@ export interface AudioSegment {
   sourceIn: number;
   gain: number;
   mediaId: string;
+  /** Fondus propres au segment (s), sinon le fondu anti-clic */
+  fadeIn?: number;
+  fadeOut?: number;
 }
 
 export interface ScheduledSegment {
@@ -62,7 +66,7 @@ export interface ScheduledSegment {
 export function scheduleSegment(seg: AudioSegment, from: number, fade = AUTO_FADE): ScheduledSegment | null {
   if (seg.end <= from + 1e-6 || seg.end - seg.start <= 0) return null;
   const effStart = Math.max(seg.start, from);
-  const env = envelopePoints(seg.start, seg.end, seg.gain, fade);
+  const env = envelopePoints(seg.start, seg.end, seg.gain, seg.fadeIn ?? fade, seg.fadeOut ?? fade);
   const startValue = envelopeAt(env, effStart);
   const rest = env.filter((p) => p.t > effStart);
   const points: EnvelopePoint[] = [{ t: effStart, v: effStart === seg.start ? 0 : startValue }, ...rest];

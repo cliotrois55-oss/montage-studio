@@ -1,13 +1,20 @@
 import { scheduleSegment, type AudioSegment } from '../lib/audioEnvelope';
-import { clipLength, layoutVideo } from '../lib/timeline';
+import { clipLength, layoutVideo, videoDuration } from '../lib/timeline';
 import type { Project } from '../lib/types';
 
-/** Liste des segments audio du montage (son d'origine + voix). */
-export function audioSegments(
-  project: Project,
-  opts: { original?: boolean; voice?: boolean } = {},
-): AudioSegment[] {
-  const { original = true, voice = true } = opts;
+/** Fondus de la musique : entrée douce, sortie longue (fin du clip ou fin de la vidéo). */
+export const MUSIC_FADE_IN = 0.3;
+export const MUSIC_FADE_OUT = 1.5;
+
+export interface MixOptions {
+  original?: boolean;
+  voice?: boolean;
+  music?: boolean;
+}
+
+/** Liste des segments audio du montage (son d'origine, voix, musique). */
+export function audioSegments(project: Project, opts: MixOptions = {}): AudioSegment[] {
+  const { original = true, voice = true, music = true } = opts;
   const segs: AudioSegment[] = [];
   const mediaById = new Map(project.media.map((m) => [m.id, m]));
   if (original) {
@@ -21,9 +28,29 @@ export function audioSegments(
   }
   if (voice) {
     for (const c of project.voiceClips) {
+      if (c.track !== 'voice') continue;
       const gain = project.audio.voiceVolume * c.volume;
       if (gain <= 0 || clipLength(c) <= 0) continue;
       segs.push({ start: c.start, end: c.start + clipLength(c), sourceIn: c.in, gain, mediaId: c.mediaId });
+    }
+  }
+  if (music) {
+    // La musique s'arrête en fondu à la fin des vidéos, même si le morceau est plus long
+    const videoEnd = videoDuration(project.videoClips);
+    for (const c of project.voiceClips) {
+      if (c.track !== 'music') continue;
+      const gain = project.audio.musicVolume * c.volume;
+      const end = videoEnd > 0 ? Math.min(c.start + clipLength(c), videoEnd) : c.start + clipLength(c);
+      if (gain <= 0 || end - c.start <= 0) continue;
+      segs.push({
+        start: c.start,
+        end,
+        sourceIn: c.in,
+        gain,
+        mediaId: c.mediaId,
+        fadeIn: MUSIC_FADE_IN,
+        fadeOut: MUSIC_FADE_OUT,
+      });
     }
   }
   return segs;
@@ -77,7 +104,7 @@ export async function renderMix(
   project: Project,
   duration: number,
   buffers: ReadonlyMap<string, AudioBuffer | null>,
-  opts: { sampleRate: number; channels: number; original?: boolean; voice?: boolean },
+  opts: { sampleRate: number; channels: number } & MixOptions,
 ): Promise<AudioBuffer> {
   const length = Math.max(1, Math.ceil(duration * opts.sampleRate));
   const ctx = new OfflineAudioContext(opts.channels, length, opts.sampleRate);

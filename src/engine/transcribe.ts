@@ -50,12 +50,12 @@ export async function transcribe(
   signal: AbortSignal,
 ): Promise<{ cues: SubtitleCue[]; language: Language }> {
   onStatus({ stage: 'preparation' });
-  const mixOpts = { original: opts.source === 'rushs', voice: opts.source === 'voix' };
+  const mixOpts = { original: opts.source === 'rushs', voice: opts.source === 'voix', music: false };
   const segs = audioSegments(project, mixOpts);
   if (segs.length === 0) {
     throw new NoSpeechError(
       opts.source === 'voix'
-        ? 'Il n’y a pas encore de voix off. Enregistre ta voix, ou choisis « Son des vidéos ».'
+        ? 'Il n’y a pas encore de voix off. Enregistre ta voix (ou place ton fichier son sur la piste Voix), ou choisis « Son des vidéos ».'
         : 'Les vidéos n’ont pas de son (ou il est coupé). Choisis « Voix off ».',
     );
   }

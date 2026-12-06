@@ -16,6 +16,8 @@ export interface MediaAsset {
   size: number;
   mimeType: string;
   createdAt: number;
+  /** Son importé depuis un fichier (MP3…), affiché dans la médiathèque. Absent pour les prises de voix. */
+  imported?: boolean;
 }
 
 export interface Crop {
@@ -40,10 +42,14 @@ export interface VideoClip {
   crop: Crop;
 }
 
-/** Clip à position libre (voix off) */
+export type AudioTrack = 'voice' | 'music';
+
+/** Clip son à position libre : voix off ou musique */
 export interface VoiceClip {
   id: string;
   mediaId: string;
+  /** Piste : voix off (sert aux sous-titres) ou musique */
+  track: AudioTrack;
   start: number;
   in: number;
   out: number;
@@ -102,7 +108,7 @@ export interface Project {
   voiceClips: VoiceClip[];
   textClips: TextClip[];
   subtitles: SubtitleSettings;
-  audio: { originalVolume: number; voiceVolume: number };
+  audio: { originalVolume: number; voiceVolume: number; musicVolume: number };
 }
 
 export type Selection =

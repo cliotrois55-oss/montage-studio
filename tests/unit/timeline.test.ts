@@ -112,7 +112,7 @@ describe('aimantation', () => {
   it('rassemble les points de toutes les pistes', () => {
     const p = createProject();
     p.videoClips = [vc('a', 0, 2)];
-    p.voiceClips = [{ id: 'v', mediaId: 'm', start: 3, in: 0, out: 1, volume: 1 }];
+    p.voiceClips = [{ id: 'v', mediaId: 'm', track: 'voice', start: 3, in: 0, out: 1, volume: 1 }];
     p.textClips = [{ id: 't', text: 'x', style: 'titre', x: 0.5, y: 0.5, start: 5, end: 6 }];
     const pts = snapPoints(p, 1.5, 'v');
     expect(pts).toEqual(expect.arrayContaining([0, 1.5, 2, 5, 6]));
@@ -121,7 +121,7 @@ describe('aimantation', () => {
 });
 
 describe('clips libres', () => {
-  const voice: VoiceClip = { id: 'v', mediaId: 'm', start: 2, in: 1, out: 4, volume: 1 };
+  const voice: VoiceClip = { id: 'v', mediaId: 'm', track: 'voice', start: 2, in: 1, out: 4, volume: 1 };
   it('rogne une voix par le début en gardant le son aligné', () => {
     const r = trimVoiceClip(voice, 'start', 0.5, 10);
     expect(r).toMatchObject({ start: 2.5, in: 1.5, out: 4 });
@@ -168,7 +168,7 @@ describe('durée du projet', () => {
   });
   it('suit la vidéo, sinon le dernier élément', () => {
     const p = createProject();
-    p.voiceClips = [{ id: 'v', mediaId: 'm', start: 3, in: 0, out: 2, volume: 1 }];
+    p.voiceClips = [{ id: 'v', mediaId: 'm', track: 'voice', start: 3, in: 0, out: 2, volume: 1 }];
     expect(projectDuration(p)).toBe(5);
     p.videoClips = [vc('a', 0, 2)];
     expect(projectDuration(p)).toBe(2);

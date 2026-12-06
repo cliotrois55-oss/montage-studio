@@ -23,6 +23,7 @@
   --clip-voice: #4a3039;
   --clip-text: #4a4231;
   --clip-cue: #2d4543;
+  --clip-music: #3c3350;
 
   --font: 'Instrument Sans Variable', 'Instrument Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --fs-xs: 12px;
@@ -564,6 +565,13 @@ p {
   height: 40px;
   border-radius: 4px;
   background: #000 center / cover no-repeat;
+}
+
+.media-thumb-audio {
+  display: grid;
+  place-items: center;
+  background: var(--clip-music);
+  color: #cdb8e6;
 }
 
 .media-thumb .dur {
@@ -1222,6 +1230,10 @@ p {
 
 .clip-voice {
   background: var(--clip-voice);
+}
+
+.clip-music {
+  background: var(--clip-music);
 }
 
 .clip-text {

@@ -2,6 +2,8 @@ import { newId } from '../lib/ids';
 import { DEFAULT_CROP } from '../lib/project';
 import {
   duplicateVideoClip,
+  MIN_CLIP,
+  videoDuration,
   layoutVideo,
   projectDuration,
   splitText,
@@ -40,6 +42,47 @@ export function appendVideoClip(mediaId: string, index?: number): void {
     clips.splice(index ?? clips.length, 0, clip);
     return { ...p, videoClips: clips };
   });
+}
+
+/**
+ * Clip musique pour un son. Par défaut : au début si la piste est vide, sinon à la tête de lecture.
+ * Le clip est raccourci à la fin des vidéos (on peut le rallonger avec la poignée).
+ */
+function musicClipFor(p: Project, media: MediaAsset, at?: number): VoiceClip {
+  const hasMusic = p.voiceClips.some((c) => c.track === 'music');
+  const videoEnd = videoDuration(p.videoClips);
+  let start = Math.max(0, at ?? (hasMusic ? playhead() : 0));
+  if (videoEnd > 0 && start > videoEnd - MIN_CLIP) start = 0;
+  const room = videoEnd > 0 ? videoEnd - start : media.duration;
+  return {
+    id: newId(),
+    mediaId: media.id,
+    track: 'music',
+    start,
+    in: 0,
+    out: Math.max(MIN_CLIP, Math.min(media.duration, room)),
+    volume: 1,
+  };
+}
+
+/** Place un son déjà importé sur la piste musique. */
+export function addMusicClip(mediaId: string, at?: number): string | null {
+  const p = useEditor.getState().history?.present;
+  const media = p?.media.find((m) => m.id === mediaId);
+  if (!p || media?.kind !== 'audio') return null;
+  const clip = musicClipFor(p, media, at);
+  apply((pr) => ({ ...pr, voiceClips: [...pr.voiceClips, clip] }));
+  useEditor.getState().select({ kind: 'voice', id: clip.id });
+  return clip.id;
+}
+
+/** Ajoute un son importé au projet et le place sur la piste musique (une seule étape d'annulation). */
+export function addAudioToProject(media: MediaAsset): void {
+  const p = useEditor.getState().history?.present;
+  if (!p) return;
+  const clip = musicClipFor(p, media);
+  apply((pr) => ({ ...pr, media: [...pr.media, media], voiceClips: [...pr.voiceClips, clip] }));
+  useEditor.getState().select({ kind: 'voice', id: clip.id });
 }
 
 export function removeMedia(mediaId: string): void {
@@ -150,7 +193,7 @@ export function addText(style: TextStyle): string {
 }
 
 export function addVoiceTake(media: MediaAsset, start: number): string {
-  const clip: VoiceClip = { id: newId(), mediaId: media.id, start, in: 0, out: media.duration, volume: 1 };
+  const clip: VoiceClip = { id: newId(), mediaId: media.id, track: 'voice', start, in: 0, out: media.duration, volume: 1 };
   apply((p) => ({ ...p, media: [...p.media, media], voiceClips: [...p.voiceClips, clip] }));
   useEditor.getState().select({ kind: 'voice', id: clip.id });
   return clip.id;

@@ -2,18 +2,19 @@ import { newId } from '../lib/ids';
 import { saveMediaFile } from '../lib/storage';
 import type { MediaAsset } from '../lib/types';
 import { convertToMp4 } from './ffmpeg';
-import { mediaAudio, primeMedia } from './mediaCache';
+import { forgetMedia, mediaAudio, primeMedia } from './mediaCache';
 import { createHiddenVideo, disposeVideo, isAppleWebKit } from './videoHost';
 
 export const PEAKS_PER_SECOND = 20;
 const THUMB_COUNT = 8;
 const THUMB_HEIGHT = 120;
 
-export const ACCEPTED_VIDEO = '.mp4,.mov,.m4v,.webm,video/mp4,video/quicktime,video/webm';
+export const ACCEPTED_MEDIA =
+  '.mp4,.mov,.m4v,.webm,video/mp4,video/quicktime,video/webm,.mp3,.m4a,.aac,.wav,audio/mpeg,audio/mp4,audio/x-m4a,audio/aac,audio/wav,audio/x-wav';
 
 export class UnsupportedFileError extends Error {
   constructor(name: string) {
-    super(`« ${name} » n’est pas une vidéo MP4, MOV ou WebM.`);
+    super(`« ${name} » n’est ni une vidéo (MP4, MOV, WebM) ni un son (MP3, M4A, WAV).`);
     this.name = 'UnsupportedFileError';
   }
 }
@@ -25,7 +26,15 @@ export class UndecodableError extends Error {
   }
 }
 
+const AUDIO_EXT = /\.(mp3|m4a|aac|wav)$/i;
+
+/** Son (MP3, M4A, AAC, WAV). Testé avant la vidéo : un .m4a est parfois annoncé « video/mp4 ». */
+export function isAudioFile(file: File): boolean {
+  return AUDIO_EXT.test(file.name) || /^audio\//.test(file.type);
+}
+
 export function isVideoFile(file: File): boolean {
+  if (isAudioFile(file)) return false;
   return /^video\//.test(file.type) || /\.(mp4|mov|m4v|webm)$/i.test(file.name);
 }
 
@@ -203,6 +212,37 @@ export async function importVideo(
   } finally {
     release(video, url);
   }
+}
+
+/** Importe un fichier son (musique, voix enregistrée ailleurs). */
+export async function importAudio(file: File, onProgress: (p: ImportProgress) => void): Promise<MediaAsset> {
+  if (!isAudioFile(file)) throw new UnsupportedFileError(file.name);
+  onProgress({ stage: 'analyse', progress: 0.2 });
+  const id = newId();
+  primeMedia(id, file);
+  const audio = await mediaAudio(id);
+  if (!audio || audio.duration <= 0) {
+    forgetMedia(id);
+    throw new UndecodableError(file.name);
+  }
+  onProgress({ stage: 'enregistrement', progress: 0.8 });
+  const asset: MediaAsset = {
+    id,
+    name: file.name.replace(/\.[^.]+$/, ''),
+    kind: 'audio',
+    duration: audio.duration,
+    width: 0,
+    height: 0,
+    hasAudio: true,
+    thumbnails: [],
+    peaks: computePeaks(audio),
+    size: file.size,
+    mimeType: file.type || 'audio/mpeg',
+    createdAt: Date.now(),
+    imported: true,
+  };
+  await saveMediaFile(id, file);
+  return asset;
 }
 
 /** Crée un média audio (prise de voix) à partir d'un enregistrement. */

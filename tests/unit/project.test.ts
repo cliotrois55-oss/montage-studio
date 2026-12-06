@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ProjectFormatError, createProject, parseProject, serializeProject, summarize, usedMediaIds } from '../../src/lib/project';
+import { DEFAULT_MUSIC_VOLUME, ProjectFormatError, createProject, parseProject, serializeProject, summarize, usedMediaIds } from '../../src/lib/project';
 import type { MediaAsset, Project } from '../../src/lib/types';
 
 const media = (id: string): MediaAsset => ({
@@ -11,7 +11,7 @@ function sample(): Project {
   const p = createProject('Psaume 23', 1000);
   p.media = [media('m1'), { ...media('v1'), kind: 'audio' }];
   p.videoClips = [{ id: 'c1', mediaId: 'm1', in: 0, out: 3, muted: true, volume: 0.5, crop: { scale: 1.2, x: 0.1, y: -0.1 } }];
-  p.voiceClips = [{ id: 'vc', mediaId: 'v1', start: 1, in: 0, out: 2, volume: 1 }];
+  p.voiceClips = [{ id: 'vc', mediaId: 'v1', track: 'voice', start: 1, in: 0, out: 2, volume: 1 }];
   p.textClips = [{ id: 't', text: 'Psaume 23', style: 'verset', x: 0.5, y: 0.2, start: 0, end: 2 }];
   p.subtitles.cues = [{ id: 'q', start: 0, end: 1, words: [{ text: 'Le', start: 0, end: 0.3 }] }];
   p.subtitles.language = 'fr';
@@ -29,7 +29,12 @@ describe('sérialisation du projet', () => {
     expect(p.aspect).toBe('9:16');
     expect(p.videoClips).toEqual([]);
     expect(p.subtitles.style).toBe('surligne');
-    expect(p.audio).toEqual({ originalVolume: 1, voiceVolume: 1 });
+    expect(p.audio).toEqual({ originalVolume: 1, voiceVolume: 1, musicVolume: DEFAULT_MUSIC_VOLUME });
+  });
+  it('un ancien projet garde ses voix sur la piste Voix', () => {
+    const raw = JSON.parse(serializeProject(sample())) as Record<string, unknown>;
+    raw.voiceClips = [{ id: 'vc', mediaId: 'v1', start: 1, in: 0, out: 2, volume: 1 }];
+    expect(parseProject(raw).voiceClips[0]?.track).toBe('voice');
   });
   it('écarte les clips dont le média a disparu et les valeurs invalides', () => {
     const raw = JSON.parse(serializeProject(sample())) as Record<string, unknown>;

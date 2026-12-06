@@ -11,7 +11,7 @@ import {
 import { PEAKS_PER_SECOND } from '../engine/importMedia';
 import { player } from '../engine/player';
 import { cueText } from '../lib/subtitles';
-import { FPS } from '../lib/timecode';
+import { FPS, snapToFrame } from '../lib/timecode';
 import {
   assignLanes,
   clipLength,
@@ -29,13 +29,13 @@ import {
   voiceEnd,
   type PlacedVideoClip,
 } from '../lib/timeline';
-import type { MediaAsset, Project } from '../lib/types';
-import { appendVideoClip, deleteSelection, duplicateSelection, splitAtPlayhead } from '../store/actions';
+import type { AudioTrack, MediaAsset, Project } from '../lib/types';
+import { addMusicClip, appendVideoClip, deleteSelection, duplicateSelection, splitAtPlayhead } from '../store/actions';
 import { MAX_ZOOM, MIN_ZOOM, useEditor, useProject } from '../store/editor';
 import { usePlayback } from '../store/playback';
 import { useRecording } from '../store/recording';
 import { Icon } from './Icon';
-import { MEDIA_DRAG_TYPE } from './MediaLibrary';
+import { AUDIO_DRAG_TYPE, MEDIA_DRAG_TYPE } from './MediaLibrary';
 
 const RULER_H = 26;
 const SNAP_PX = 8;
@@ -245,8 +245,12 @@ export function Timeline() {
   const [videoDrag, setVideoDrag] = useState<{ id: string; dx: number; target: number } | null>(null);
   const [snapAt, setSnapAt] = useState<number | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
+  const [musicDrop, setMusicDrop] = useState(false);
+  const showMusic = !!project && (project.voiceClips.some((c) => c.track === 'music') || project.media.some((m) => m.imported));
+  const trackCount = showMusic ? 5 : 4;
   const [viewW, setViewW] = useState(800);
-  const [trackH, setTrackH] = useState(52);
+  const [viewH, setViewH] = useState(0);
+  const trackH = viewH > 0 ? Math.max(40, Math.min(64, Math.floor((viewH - RULER_H - 4) / trackCount))) : 52;
   const fittedFor = useRef<string | null>(null);
   // Cible de dépôt la plus récente, lisible depuis les écouteurs natifs
   const lastTarget = useRef<number | null>(null);
@@ -268,7 +272,7 @@ export function Timeline() {
     if (!el) return;
     const ro = new ResizeObserver(() => {
       setViewW(el.clientWidth);
-      setTrackH(Math.max(40, Math.min(64, Math.floor((el.clientHeight - RULER_H - 4) / 4))));
+      setViewH(el.clientHeight);
     });
     ro.observe(el);
     return () => {
@@ -499,8 +503,35 @@ export function Timeline() {
     return index;
   };
 
-  const voiceLanes = assignLanes(project.voiceClips, (c) => ({ start: c.start, end: voiceEnd(c) }));
-  const laneCount = Math.max(1, ...[...voiceLanes.values()].map((l) => l + 1));
+  const audioTrack = (track: AudioTrack) => {
+    const clips = project.voiceClips.filter((c) => c.track === track);
+    const lanes = assignLanes(clips, (c) => ({ start: c.start, end: voiceEnd(c) }));
+    const count = Math.max(1, ...[...lanes.values()].map((l) => l + 1));
+    const isMusic = track === 'music';
+    return clips.map((c) => {
+      const media = mediaById.get(c.mediaId);
+      const h = inner / count;
+      const fallback = isMusic ? 'Musique' : 'Voix';
+      return (
+        <Clip
+          key={c.id}
+          kind="voice"
+          id={c.id}
+          left={c.start * zoom}
+          width={clipLength(c) * zoom}
+          top={5 + (lanes.get(c.id) ?? 0) * h}
+          height={h - (count > 1 ? 2 : 0)}
+          label={`${isMusic ? 'Musique ' : ''}${media?.name ?? fallback}, ${clipLength(c).toFixed(1)} secondes`}
+          selected={isSel('voice', c.id)}
+          className={isMusic ? 'clip-music' : 'clip-voice'}
+          onStart={onStart}
+        >
+          {media ? <Wave peaks={media.peaks} from={c.in} to={c.out} rate={PEAKS_PER_SECOND} color={isMusic ? '#B79BD8' : '#E5484D'} /> : null}
+          <span className="clip-label">{media?.name ?? fallback}</span>
+        </Clip>
+      );
+    });
+  };
   const textLanes = assignLanes(project.textClips, (c) => c);
   const textLaneCount = Math.max(1, ...[...textLanes.values()].map((l) => l + 1));
   const inner = trackH - 10;
@@ -577,6 +608,12 @@ export function Timeline() {
             <Icon name="mic" size={16} />
             <span>Voix</span>
           </div>
+          {showMusic ? (
+            <div className="track-head">
+              <Icon name="music" size={16} />
+              <span>Musique</span>
+            </div>
+          ) : null}
           <div className="track-head">
             <Icon name="text" size={16} />
             <span>Textes</span>
@@ -601,7 +638,7 @@ export function Timeline() {
                 }
               }}
               onDragOver={(e) => {
-                if (e.dataTransfer.types.includes(MEDIA_DRAG_TYPE)) {
+                if (e.dataTransfer.types.includes(MEDIA_DRAG_TYPE) && !e.dataTransfer.types.includes(AUDIO_DRAG_TYPE)) {
                   e.preventDefault();
                   setDropIndex(dropTargetIndex(e.clientX));
                 }
@@ -660,35 +697,46 @@ export function Timeline() {
                 }
               }}
             >
-              {project.voiceClips.map((c) => {
-                const media = mediaById.get(c.mediaId);
-                const lane = voiceLanes.get(c.id) ?? 0;
-                const h = inner / laneCount;
-                return (
-                  <Clip
-                    key={c.id}
-                    kind="voice"
-                    id={c.id}
-                    left={c.start * zoom}
-                    width={clipLength(c) * zoom}
-                    top={5 + lane * h}
-                    height={h - (laneCount > 1 ? 2 : 0)}
-                    label={`${media?.name ?? 'Voix'}, ${clipLength(c).toFixed(1)} secondes`}
-                    selected={isSel('voice', c.id)}
-                    className="clip-voice"
-                    onStart={onStart}
-                  >
-                    {media ? <Wave peaks={media.peaks} from={c.in} to={c.out} rate={PEAKS_PER_SECOND} color="#E5484D" /> : null}
-                    <span className="clip-label">{media?.name ?? 'Voix'}</span>
-                  </Clip>
-                );
-              })}
+              {audioTrack('voice')}
               {recPhase === 'recording' ? (
                 <div className="clip clip-live" style={{ left: recStart * zoom, width: Math.max(2, recElapsed * zoom) }} aria-hidden="true">
                   <Wave peaks={recLevels} from={0} to={recElapsed} rate={FPS} color="#FFFFFF" />
                 </div>
               ) : null}
             </div>
+
+            {showMusic ? (
+              <div
+                className="track"
+                data-testid="music-track"
+                data-drop={musicDrop}
+                onPointerDown={(e) => {
+                  if (e.target === e.currentTarget) {
+                    useEditor.getState().select(null);
+                    scrub(e);
+                  }
+                }}
+                onDragOver={(e) => {
+                  if (e.dataTransfer.types.includes(AUDIO_DRAG_TYPE)) {
+                    e.preventDefault();
+                    setMusicDrop(true);
+                  }
+                }}
+                onDragLeave={() => {
+                  setMusicDrop(false);
+                }}
+                onDrop={(e) => {
+                  const id = e.dataTransfer.getData(AUDIO_DRAG_TYPE);
+                  setMusicDrop(false);
+                  if (id) {
+                    e.preventDefault();
+                    addMusicClip(id, snapToFrame(timeAt(e.clientX)));
+                  }
+                }}
+              >
+                {audioTrack('music')}
+              </div>
+            ) : null}
 
             {/* Piste textes */}
             <div

@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { FIXTURES, expect, mockWhisper, newProjectWithVideo, test } from './fixtures';
 
@@ -209,11 +209,11 @@ test('import d’un MOV HEVC d’iPhone avec conversion', async ({ page }) => {
   await expect(page.getByText('720×1280')).toBeVisible();
 });
 
-test('fichier non vidéo refusé avec explication', async ({ page }) => {
+test('fichier ni vidéo ni son refusé avec explication', async ({ page }) => {
   await page.goto('./');
   await page.getByRole('button', { name: 'Créer un projet' }).click();
   await page.getByTestId('file-input').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('bonjour') });
-  await expect(page.getByText('« notes.txt » n’est pas une vidéo.')).toBeVisible();
+  await expect(page.getByText('« notes.txt » n’est ni une vidéo ni un son.')).toBeVisible();
 });
 
 test('rogner, réordonner, recadrer et placer un texte à la souris', async ({ page }) => {
@@ -315,4 +315,53 @@ test('au doigt sur téléphone : couper et supprimer', async ({ browser }) => {
   expect(split?.height).toBeGreaterThanOrEqual(44);
   await context.close();
   expect(errors).toEqual([]);
+});
+
+/** Niveau moyen (dB) de la piste audio d'un fichier, à partir de `from` secondes. */
+function level(file: string, from = 0): number {
+  const r = spawnSync('ffmpeg', ['-hide_banner', '-ss', String(from), '-i', file, '-af', 'volumedetect', '-f', 'null', '-']);
+  const m = /mean_volume: (-?[\d.]+) dB/.exec(r.stderr.toString());
+  return m?.[1] ? Number(m[1]) : -Infinity;
+}
+
+test('import d’une musique MP3 : piste Musique, volume et export', async ({ page }) => {
+  await newProjectWithVideo(page);
+  await page.getByTestId('file-input').setInputFiles(join(FIXTURES, 'musique.mp3'));
+  const music = page.getByTestId('music-track').getByTestId('clip-voice');
+  await expect(music).toHaveCount(1, { timeout: 30_000 });
+  await expect(page.getByRole('button', { name: 'Ajouter « musique » à la piste Musique' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Musique' })).toBeVisible();
+
+  // Le morceau (10 s) est raccourci à la fin de la vidéo (6 s)
+  await expect(music).toHaveAttribute('aria-label', /musique, 6\.0 secondes/);
+
+  // Changer de piste puis revenir
+  const trackSwitch = page.getByRole('group', { name: 'Piste du son' });
+  await trackSwitch.getByRole('button', { name: 'Voix off' }).click();
+  await expect(music).toHaveCount(0);
+  await trackSwitch.getByRole('button', { name: 'Musique' }).click();
+  await expect(music).toHaveCount(1);
+
+  // Son des vidéos coupé : seule la musique reste dans l'export
+  const original = page.getByTestId('volume-original');
+  await original.focus();
+  await page.keyboard.press('Home');
+  await expect(original).toHaveValue('0');
+
+  // Export
+  await page.getByRole('button', { name: 'Exporter la vidéo' }).click();
+  await page.getByTestId('start-export').click();
+  await expect(page.getByTestId('download-export')).toBeVisible({ timeout: 150_000 });
+  const downloadPromise = page.waitForEvent('download');
+  await page.getByTestId('download-export').click();
+  const file = join(test.info().outputDir, 'musique.mp4');
+  await (await downloadPromise).saveAs(file);
+  const info = probe(file);
+  expect(info.streams.find((s) => s.codec_type === 'audio')?.codec_name).toBe('aac');
+  expect(Number(info.format.duration)).toBeLessThan(6.15);
+  // La musique est audible, puis baisse en fondu sur la dernière seconde
+  const whole = level(file);
+  const tail = level(file, 5.6);
+  expect(whole).toBeGreaterThan(-40);
+  expect(tail).toBeLessThan(whole - 6);
 });

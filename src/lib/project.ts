@@ -23,6 +23,9 @@ export const ASPECTS: Record<AspectRatio, { width: number; height: number; label
 
 export const DEFAULT_CROP: Crop = { scale: 1, x: 0, y: 0 };
 
+/** Volume de départ de la musique : en fond, sous la voix. */
+export const DEFAULT_MUSIC_VOLUME = 0.35;
+
 export function defaultSubtitles(): SubtitleSettings {
   return { cues: [], style: 'surligne', y: 0.72, language: null, source: 'voix', visible: true };
 }
@@ -40,7 +43,7 @@ export function createProject(name = 'Nouveau projet', now = Date.now()): Projec
     voiceClips: [],
     textClips: [],
     subtitles: defaultSubtitles(),
-    audio: { originalVolume: 1, voiceVolume: 1 },
+    audio: { originalVolume: 1, voiceVolume: 1, musicVolume: DEFAULT_MUSIC_VOLUME },
   };
 }
 
@@ -86,6 +89,7 @@ function parseMedia(v: unknown): MediaAsset | null {
     size: num(v.size, 0),
     mimeType: str(v.mimeType, ''),
     createdAt: num(v.createdAt, 0),
+    ...(v.imported === true ? { imported: true } : {}),
   };
 }
 
@@ -110,6 +114,7 @@ function parseVoiceClip(v: unknown): VoiceClip | null {
   return {
     id: v.id,
     mediaId: v.mediaId,
+    track: oneOf(v.track, ['voice', 'music'] as const, 'voice'),
     start: Math.max(0, num(v.start, 0)),
     in: inP,
     out: Math.max(inP, num(v.out, inP)),
@@ -198,6 +203,7 @@ export function parseProject(input: unknown): Project {
     audio: {
       originalVolume: num(audio.originalVolume, 1),
       voiceVolume: num(audio.voiceVolume, 1),
+      musicVolume: num(audio.musicVolume, DEFAULT_MUSIC_VOLUME),
     },
   };
 }

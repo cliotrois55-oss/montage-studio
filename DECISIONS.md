@@ -69,3 +69,9 @@ Chaque fois que le cahier des charges laissait un choix ouvert, voici ce qui a �
 40. **Sur téléphone**, les panneaux s'ouvrent par-dessus l'aperçu depuis la barre d'onglets du bas (Vidéos, Textes, Sous-titres, Réglages). Le bouton d'enregistrement reste toujours visible sous l'aperçu.
 41. **Sur ordinateur**, les colonnes et la timeline se redimensionnent à la souris ou au clavier (flèches sur la poignée).
 42. **Le site n'envoie rien en ligne.** Seuls téléchargements : le modèle Whisper (Hugging Face), une seule fois.
+
+## Musique (ajout après la V1)
+
+43. **Les sons importés (MP3, M4A, AAC, WAV) vont sur une piste « Musique »**, qui n'apparaît qu'une fois un son importé, pour garder la timeline simple. Le premier morceau commence au début de la vidéo, les suivants à la tête de lecture. Un clip son peut passer de la piste Musique à la piste Voix (et inversement) depuis le panneau Réglages, par exemple pour une voix off enregistrée sur le téléphone : seule la piste Voix sert aux sous-titres « Voix off ».
+44. **Volume de la musique à 35 % par défaut** (réglage « Musique » à côté de « Son des vidéos » et « Voix off »), pour rester sous la voix sans réglage.
+45. **Un morceau plus long que la vidéo est raccourci à la fin des vidéos**, avec un fondu de sortie de 1,5 s (et une entrée en douceur de 0,3 s). Si la vidéo est rallongée ensuite, on rallonge le morceau avec sa poignée.

@@ -37,4 +37,12 @@ if (!existsSync(hevc)) {
     '-c:a', 'aac', '-shortest', hevc,
   ]);
 }
+const music = join(dir, 'musique.mp3');
+if (!existsSync(music)) {
+  // Morceau de 10 s, plus long que la vidéo de test (6 s), en stéréo 44,1 kHz
+  run([
+    '-f', 'lavfi', '-i', 'sine=frequency=660:duration=10:sample_rate=44100',
+    '-ac', '2', '-c:a', 'libmp3lame', '-b:a', '128k', music,
+  ]);
+}
 console.log('Fixtures prêtes dans', dir);
