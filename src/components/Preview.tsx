@@ -1,0 +1,239 @@
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { player } from '../engine/player';
+import { drawText } from '../engine/render';
+import { ASPECTS } from '../lib/project';
+import { clamp, layoutVideo, projectDuration } from '../lib/timeline';
+import type { Crop, Project } from '../lib/types';
+import { useEditor, useProject } from '../store/editor';
+import { usePlayback } from '../store/playback';
+import { useRecording } from '../store/recording';
+import { Recorder } from './Recorder';
+import { Transport } from './Transport';
+
+interface Size {
+  w: number;
+  h: number;
+}
+
+/** Glisser avec un ou deux doigts : déplacement + pincement. */
+function usePointerGesture(onMove: (dx: number, dy: number, scale: number) => void) {
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const last = useRef<{ x: number; y: number; dist: number } | null>(null);
+  const center = () => {
+    const pts = [...pointers.current.values()];
+    const x = pts.reduce((a, p) => a + p.x, 0) / pts.length;
+    const y = pts.reduce((a, p) => a + p.y, 0) / pts.length;
+    const [a, b] = pts;
+    const dist = a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
+    return { x, y, dist };
+  };
+  return {
+    onPointerDown: (e: ReactPointerEvent) => {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      last.current = center();
+      useEditor.getState().beginGesture();
+    },
+    onPointerMove: (e: ReactPointerEvent) => {
+      if (!pointers.current.has(e.pointerId)) return;
+      pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const c = center();
+      const prev = last.current;
+      if (prev) {
+        const scale = prev.dist > 0 && c.dist > 0 ? c.dist / prev.dist : 1;
+        onMove(c.x - prev.x, c.y - prev.y, scale);
+      }
+      last.current = c;
+    },
+    onPointerUp: (e: ReactPointerEvent) => {
+      pointers.current.delete(e.pointerId);
+      last.current = pointers.current.size ? center() : null;
+      if (pointers.current.size === 0) useEditor.getState().endGesture();
+    },
+    onPointerCancel: (e: ReactPointerEvent) => {
+      pointers.current.delete(e.pointerId);
+      if (pointers.current.size === 0) useEditor.getState().endGesture();
+    },
+  };
+}
+
+function updateCrop(id: string, fn: (c: Crop) => Crop) {
+  useEditor.getState().apply((p) => ({
+    ...p,
+    videoClips: p.videoClips.map((c) => (c.id === id ? { ...c, crop: fn(c.crop) } : c)),
+  }));
+}
+
+function CropOverlay({ clipId, size }: { clipId: string; size: Size }) {
+  const gesture = usePointerGesture((dx, dy, scale) => {
+    updateCrop(clipId, (c) => ({
+      scale: clamp(c.scale * scale, 0.3, 5),
+      x: clamp(c.x + dx / size.w, -1.5, 1.5),
+      y: clamp(c.y + dy / size.h, -1.5, 1.5),
+    }));
+  });
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      updateCrop(clipId, (c) => ({ ...c, scale: clamp(c.scale * Math.exp(-e.deltaY * 0.0015), 0.3, 5) }));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+    };
+  }, [clipId]);
+  return (
+    <div
+      ref={ref}
+      className="overlay-box subtle"
+      style={{ inset: 0 }}
+      aria-label="Recadrage : glisse pour déplacer, molette ou pincement pour zoomer"
+      {...gesture}
+    >
+      <span className="crop-hint">Glisse pour cadrer, molette ou pince pour zoomer</span>
+    </div>
+  );
+}
+
+function TextOverlay({ project, textId, size, canvas }: { project: Project; textId: string; size: Size; canvas: HTMLCanvasElement }) {
+  const clip = project.textClips.find((t) => t.id === textId);
+  const gesture = usePointerGesture((dx, dy) => {
+    useEditor.getState().apply((p) => ({
+      ...p,
+      textClips: p.textClips.map((t) =>
+        t.id === textId ? { ...t, x: clamp(t.x + dx / size.w, 0.05, 0.95), y: clamp(t.y + dy / size.h, 0.04, 0.96) } : t,
+      ),
+    }));
+  });
+  const ctx = canvas.getContext('2d');
+  if (!clip || !ctx) return null;
+  const W = canvas.width;
+  const H = canvas.height;
+  const box = drawText(ctx, clip, W, H, Math.min(W, H) / 1080, true);
+  return (
+    <div
+      className="overlay-box"
+      aria-label="Texte : glisse pour le déplacer"
+      style={{
+        left: `${(box.x / W) * 100}%`,
+        top: `${(box.y / H) * 100}%`,
+        width: `${(box.w / W) * 100}%`,
+        height: `${(box.h / H) * 100}%`,
+      }}
+      {...gesture}
+    />
+  );
+}
+
+function SubtitleOverlay({ project, size }: { project: Project; size: Size }) {
+  const gesture = usePointerGesture((_dx, dy) => {
+    useEditor.getState().apply((p) => ({ ...p, subtitles: { ...p.subtitles, y: clamp(p.subtitles.y + dy / size.h, 0.08, 0.94) } }));
+  });
+  return (
+    <div
+      className="overlay-box subtle"
+      aria-label="Sous-titres : glisse vers le haut ou le bas pour les placer"
+      style={{ left: '6%', right: '6%', top: `${project.subtitles.y * 100 - 7}%`, height: '14%', cursor: 'ns-resize' }}
+      {...gesture}
+    />
+  );
+}
+
+export function Preview() {
+  const project = useProject();
+  const selection = useEditor((s) => s.selection);
+  const time = usePlayback((s) => s.time);
+  const playing = usePlayback((s) => s.playing);
+  const rec = useRecording((s) => s.phase);
+  const count = useRecording((s) => s.count);
+  const viewRef = useRef<HTMLDivElement>(null);
+  const [canvas, setCanvas] = useState<HTMLCanvasElement | null>(null);
+  const [display, setDisplay] = useState<Size>({ w: 0, h: 0 });
+  const aspect = project?.aspect ?? '9:16';
+  const { width: EW, height: EH } = ASPECTS[aspect];
+
+  useLayoutEffect(() => {
+    const el = viewRef.current;
+    if (!el) return;
+    const fit = () => {
+      const style = getComputedStyle(el);
+      const padX = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+      const padY = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+      const aw = Math.max(0, el.clientWidth - padX);
+      const ah = Math.max(0, el.clientHeight - padY);
+      const s = Math.min(aw / EW, ah / EH);
+      setDisplay({ w: Math.floor(EW * s), h: Math.floor(EH * s) });
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+    };
+  }, [EW, EH]);
+
+  useEffect(() => {
+    const c = canvas;
+    if (!c || display.w === 0) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = Math.min(EW, Math.round(display.w * dpr));
+    player.attach(c, w, Math.round((w * EH) / EW));
+    player.requestStill();
+    return () => {
+      player.detach(c);
+    };
+  }, [canvas, display.w, EW, EH]);
+
+  if (!project) return null;
+  const total = projectDuration(project);
+  const empty = total <= 0;
+
+  let overlay = null;
+  if (!playing && rec === 'idle' && canvas && display.w > 0) {
+    if (selection?.kind === 'video') {
+      const placed = layoutVideo(project.videoClips).find((v) => v.clip.id === selection.id);
+      if (placed && time >= placed.start && time < placed.end) {
+        overlay = <CropOverlay clipId={selection.id} size={display} />;
+      }
+    } else if (selection?.kind === 'text') {
+      const t = project.textClips.find((x) => x.id === selection.id);
+      if (t && time >= t.start && time < t.end) overlay = <TextOverlay project={project} textId={t.id} size={display} canvas={canvas} />;
+    } else if (selection?.kind === 'cue') {
+      overlay = <SubtitleOverlay project={project} size={display} />;
+    }
+  }
+
+  return (
+    <section className="stage" aria-label="Aperçu">
+      <div className="stage-view" ref={viewRef}>
+        <div
+          className="canvas-wrap"
+          style={{ width: display.w, height: display.h, visibility: empty && project.media.length === 0 ? 'hidden' : 'visible' }}
+        >
+           <canvas ref={setCanvas} aria-label="Aperçu de la vidéo" data-testid="preview-canvas" />
+          {overlay}
+          {rec === 'countdown' ? (
+            <div className="countdown" aria-live="assertive">
+              <span className="countdown-num" key={count}>
+                {count}
+              </span>
+              <span className="countdown-label">Prépare-toi à parler</span>
+            </div>
+          ) : null}
+          {rec === 'recording' ? <span className="live-badge">Enregistrement</span> : null}
+        </div>
+        {empty && project.media.length === 0 ? (
+          <div className="stage-empty" style={{ position: 'absolute' }}>
+            <strong>Ajoute tes vidéos</strong>
+            Glisse tes rushs dans « Vidéos », ou clique sur « Importer ».
+          </div>
+        ) : null}
+      </div>
+      {rec === 'idle' ? <Transport /> : null}
+      <Recorder />
+    </section>
+  );
+}
