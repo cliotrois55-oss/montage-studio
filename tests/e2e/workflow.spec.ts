@@ -213,7 +213,7 @@ test('fichier ni vidéo ni son refusé avec explication', async ({ page }) => {
   await page.goto('./');
   await page.getByRole('button', { name: 'Créer un projet' }).click();
   await page.getByTestId('file-input').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('bonjour') });
-  await expect(page.getByText('« notes.txt » n’est ni une vidéo ni un son.')).toBeVisible();
+  await expect(page.getByText('« notes.txt » n’est ni une vidéo, ni une photo, ni un son.')).toBeVisible();
 });
 
 test('rogner, réordonner, recadrer et placer un texte à la souris', async ({ page }) => {

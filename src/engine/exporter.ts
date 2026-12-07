@@ -1,13 +1,15 @@
 import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
 import { ASPECTS } from '../lib/project';
-import { FPS } from '../lib/timecode';
-import { projectDuration, videoClipAt } from '../lib/timeline';
+import { sceneAt, sceneLayers } from '../lib/scene';
+import { projectDuration } from '../lib/timeline';
 import type { Project } from '../lib/types';
 import { audioSegments, renderMix } from './audioGraph';
 import { CancelledError, getFFmpeg, runFFmpeg } from './ffmpeg';
-import { mediaAudio, mediaUrl } from './mediaCache';
-import { drawFrame, ensureFonts } from './render';
-import { createHiddenVideo, disposeVideo } from './videoHost';
+import { prepareAudio } from './audioPrep';
+import { loadImage } from './imageCache';
+import { mediaUrl } from './mediaCache';
+import { drawFrame, ensureFonts, type FrameSource } from './render';
+import { FrameVideo } from './seekVideo';
 
 /**
  * Export image par image : chaque image est composée sur un canvas avec la même fonction
@@ -16,7 +18,33 @@ import { createHiddenVideo, disposeVideo } from './videoHost';
 
 export const SAMPLE_RATE = 48000;
 const CHANNELS = 2;
-const VIDEO_BITRATE = 10_000_000;
+
+export type ExportSize = '720' | '1080' | '2160';
+export type ExportQuality = 'legere' | 'standard' | 'haute';
+
+export interface ExportSettings {
+  size: ExportSize;
+  fps: 24 | 25 | 30 | 60;
+  quality: ExportQuality;
+}
+
+export const DEFAULT_EXPORT: ExportSettings = { size: '1080', fps: 30, quality: 'standard' };
+
+/** Dimensions (paires) et débit pour des réglages donnés. */
+export function exportFormat(project: Pick<Project, 'aspect'>, s: ExportSettings): { width: number; height: number; bitrate: number; fps: number } {
+  const base = ASPECTS[project.aspect];
+  const k = { '720': 2 / 3, '1080': 1, '2160': 2 }[s.size];
+  const even = (n: number) => Math.round((n * k) / 2) * 2;
+  const mbps = 10 * { '720': 0.5, '1080': 1, '2160': 3.2 }[s.size] * { legere: 0.45, standard: 1, haute: 1.8 }[s.quality] * (s.fps === 60 ? 1.5 : 1);
+  return { width: even(base.width), height: even(base.height), bitrate: Math.round(mbps * 1e6), fps: s.fps };
+}
+
+interface Format {
+  width: number;
+  height: number;
+  bitrate: number;
+  fps: number;
+}
 
 export interface ExportProgress {
   stage: 'preparation' | 'images' | 'son' | 'finalisation';
@@ -44,12 +72,12 @@ export interface ExportResult {
   method: 'webcodecs' | 'webcodecs+ffmpeg' | 'ffmpeg';
 }
 
-const H264_CANDIDATES = ['avc1.640028', 'avc1.4d0028', 'avc1.42e028', 'avc1.640033', 'avc1.42001f'];
+const H264_CANDIDATES = ['avc1.640028', 'avc1.4d0028', 'avc1.42e028', 'avc1.64002a', 'avc1.640033', 'avc1.640034', 'avc1.42001f'];
 
 /** Interrupteurs réservés aux tests de bout en bout, pour exercer les replis ffmpeg. */
 const testFlag = (name: string): boolean => (globalThis as unknown as Record<string, unknown>)[name] === true;
 
-async function pickVideoCodec(width: number, height: number): Promise<VideoEncoderConfig | null> {
+async function pickVideoCodec({ width, height, bitrate, fps }: Format): Promise<VideoEncoderConfig | null> {
   if (typeof VideoEncoder === 'undefined' || testFlag('__MONTAGE_NO_WEBCODECS__')) return null;
   for (const codec of H264_CANDIDATES) {
     for (const hardwareAcceleration of ['no-preference', 'prefer-software'] as const) {
@@ -57,8 +85,8 @@ async function pickVideoCodec(width: number, height: number): Promise<VideoEncod
         codec,
         width,
         height,
-        bitrate: VIDEO_BITRATE,
-        framerate: FPS,
+        bitrate,
+        framerate: fps,
         hardwareAcceleration,
         avc: { format: 'avc' },
       };
@@ -88,49 +116,28 @@ async function aacSupported(): Promise<boolean> {
   }
 }
 
-/** Lecteurs vidéo dédiés à l'export, un par rush, positionnés image par image. */
+/** Lecteurs vidéo dédiés à l'export, positionnés image par image (deux pour un rush vu deux fois à la fois). */
 class FrameSeeker {
-  private videos = new Map<string, HTMLVideoElement>();
+  private videos = new Map<string, FrameVideo>();
 
-  async get(mediaId: string): Promise<HTMLVideoElement> {
-    const existing = this.videos.get(mediaId);
-    if (existing) return existing;
-    const url = await mediaUrl(mediaId);
-    if (!url) throw new ExportError('Une vidéo du montage est introuvable.', 'Réimporte le rush manquant puis relance l’export.');
-    const v = createHiddenVideo();
-    v.src = url;
-    await new Promise<void>((resolve, reject) => {
-      v.onloadeddata = () => {
-        resolve();
-      };
-      v.onerror = () => {
-        reject(new ExportError('Une vidéo du montage n’a pas pu être lue.', 'Réimporte ce rush puis relance l’export.'));
-      };
-    });
-    this.videos.set(mediaId, v);
-    return v;
-  }
-
-  async seek(mediaId: string, t: number): Promise<HTMLVideoElement> {
-    const v = await this.get(mediaId);
-    const target = Math.min(Math.max(0, t), Math.max(0, v.duration - 0.001));
-    if (Math.abs(v.currentTime - target) > 1e-4 || v.readyState < 2) {
-      await new Promise<void>((resolve) => {
-        const done = () => {
-          v.removeEventListener('seeked', done);
-          clearTimeout(timer);
-          resolve();
-        };
-        const timer = setTimeout(done, 4000);
-        v.addEventListener('seeked', done);
-        v.currentTime = target;
-      });
+  async seek(mediaId: string, t: number, copy = 0): Promise<HTMLVideoElement> {
+    const key = `${mediaId}#${copy}`;
+    let video = this.videos.get(key);
+    if (!video) {
+      const url = await mediaUrl(mediaId);
+      if (!url) throw new ExportError('Une vidéo du montage est introuvable.', 'Réimporte le rush manquant puis relance l’export.');
+      video = new FrameVideo(url);
+      this.videos.set(key, video);
     }
-    return v;
+    try {
+      return await video.seek(t);
+    } catch {
+      throw new ExportError('Une vidéo du montage n’a pas pu être lue.', 'Réimporte ce rush puis relance l’export.');
+    }
   }
 
   dispose() {
-    for (const v of this.videos.values()) disposeVideo(v);
+    for (const v of this.videos.values()) v.dispose();
     this.videos.clear();
   }
 }
@@ -181,27 +188,28 @@ export async function exportProject(
   project: Project,
   onProgress: (p: ExportProgress) => void,
   signal: AbortSignal,
+  settings: ExportSettings = DEFAULT_EXPORT,
 ): Promise<ExportResult> {
   const duration = projectDuration(project);
   if (duration <= 0) throw new ExportError('Le montage est vide.', 'Ajoute au moins une vidéo à la timeline.');
-  const { width, height } = ASPECTS[project.aspect];
+  const format = exportFormat(project, settings);
+  const { width, height, fps: FPS } = format;
   const totalFrames = Math.max(1, Math.round(duration * FPS));
   const report = (stage: ExportProgress['stage'], progress: number, frame = 0) => {
     onProgress({ stage, progress: Math.min(1, progress), frame, totalFrames });
   };
   report('preparation', 0);
-  await ensureFonts();
+  await ensureFonts(project);
 
   // 1. Son : mixage hors ligne identique à l'aperçu
-  const ids = [...new Set(audioSegments(project).map((s) => s.mediaId))];
-  const buffers = new Map(await Promise.all(ids.map(async (id) => [id, await mediaAudio(id)] as const)));
+  const buffers = await prepareAudio(audioSegments(project));
   assertNotAborted(signal);
   const mix = await renderMix(project, totalFrames / FPS, buffers, { sampleRate: SAMPLE_RATE, channels: CHANNELS });
   assertNotAborted(signal);
 
-  const videoConfig = await pickVideoCodec(width, height);
+  const videoConfig = await pickVideoCodec(format);
   if (!videoConfig) {
-    return exportWithFFmpeg(project, mix, width, height, totalFrames, report, signal);
+    return exportWithFFmpeg(project, mix, format, totalFrames, report, signal);
   }
   const useAac = await aacSupported();
 
@@ -237,7 +245,7 @@ export async function exportProject(
     for (let i = 0; i < totalFrames; i++) {
       assertNotAborted(signal);
       throwIfFailed(failure);
-      await renderFrameAt(ctx, width, height, project, i, seeker);
+      await renderFrameAt(ctx, width, height, project, i / FPS, FPS, seeker);
       const frame = new VideoFrame(canvas, { timestamp: Math.round((i * 1e6) / FPS), duration: Math.round(1e6 / FPS) });
       videoEncoder.encode(frame, { keyFrame: i % (FPS * 2) === 0 });
       frame.close();
@@ -289,19 +297,81 @@ async function renderFrameAt(
   width: number,
   height: number,
   project: Project,
-  frameIndex: number,
+  t: number,
+  fps: number,
   seeker: FrameSeeker,
 ): Promise<void> {
-  // Milieu de l'image pour éviter les erreurs d'arrondi aux bords des clips
-  const t = frameIndex / FPS;
-  const placed = videoClipAt(project.videoClips, t + 1e-6);
-  let source: HTMLVideoElement | null = null;
-  if (placed) source = await seeker.seek(placed.clip.mediaId, placed.clip.in + (t - placed.start) + 0.25 / FPS);
-  drawFrame(ctx, width, height, {
-    project,
-    time: t,
-    source: (clipId) => (placed && clipId === placed.clip.id ? source : null),
+  const sources = new Map<string, FrameSource | null>();
+  const copies = new Map<string, number>();
+  // Un soupçon après le début de l'image, pour éviter les erreurs d'arrondi aux bords des clips
+  for (const layer of sceneLayers(sceneAt(project, t + 1e-6))) {
+    const { mediaId, id } = layer.clip;
+    if (project.media.find((m) => m.id === mediaId)?.kind === 'image') {
+      sources.set(id, await loadImage(mediaId));
+      continue;
+    }
+    const copy = copies.get(mediaId) ?? 0;
+    copies.set(mediaId, copy + 1);
+    sources.set(id, await seeker.seek(mediaId, layer.src + 0.25 / fps, copy));
+  }
+  if (project.watermark?.mediaId) await loadImage(project.watermark.mediaId);
+  drawFrame(ctx, width, height, { project, time: t + 1e-6, source: (clipId) => sources.get(clipId) ?? null });
+}
+
+/** Compose une seule image du montage (couverture, image fixe). */
+export async function renderStillCanvas(project: Project, time: number): Promise<HTMLCanvasElement> {
+  const { width, height } = ASPECTS[project.aspect];
+  await ensureFonts(project);
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', { alpha: false });
+  if (!ctx) throw new ExportError('Le navigateur refuse de créer l’image.', 'Ferme d’autres onglets et réessaie.');
+  const seeker = new FrameSeeker();
+  try {
+    await renderFrameAt(ctx, width, height, project, Math.max(0, Math.min(time, projectDuration(project) - 0.02)), 30, seeker);
+  } finally {
+    seeker.dispose();
+  }
+  return canvas;
+}
+
+/** Image d'un rush à un instant donné, dans sa définition d'origine (arrêt sur image). */
+export async function grabFrame(mediaId: string, src: number): Promise<Blob> {
+  const seeker = new FrameSeeker();
+  try {
+    const v = await seeker.seek(mediaId, src);
+    const canvas = document.createElement('canvas');
+    canvas.width = v.videoWidth;
+    canvas.height = v.videoHeight;
+    canvas.getContext('2d')?.drawImage(v, 0, 0);
+    return await canvasBlob(canvas);
+  } finally {
+    seeker.dispose();
+  }
+}
+
+export async function canvasBlob(canvas: HTMLCanvasElement, type = 'image/jpeg'): Promise<Blob> {
+  const blob = await new Promise<Blob | null>((r) => {
+    canvas.toBlob(r, type, 0.94);
   });
+  if (!blob) throw new ExportError('Mémoire insuffisante pour créer l’image.', 'Ferme d’autres onglets puis réessaie.');
+  return blob;
+}
+
+/** Exporte seulement le son du montage, en MP3. */
+export async function exportAudio(project: Project, signal: AbortSignal, onProgress?: (p: number) => void): Promise<Blob> {
+  const duration = projectDuration(project);
+  if (duration <= 0) throw new ExportError('Le montage est vide.', 'Ajoute une vidéo ou un son à la timeline.');
+  const mix = await renderMix(project, duration, await prepareAudio(audioSegments(project)), { sampleRate: SAMPLE_RATE, channels: CHANNELS });
+  assertNotAborted(signal);
+  const ff = await getFFmpeg();
+  await ff.writeFile('son.wav', audioBufferToWav(mix));
+  await runFFmpeg(['-i', 'son.wav', '-c:a', 'libmp3lame', '-b:a', '192k', 'son.mp3'], onProgress, signal);
+  const out = await ff.readFile('son.mp3');
+  await Promise.all(['son.wav', 'son.mp3'].map((f) => ff.deleteFile(f).catch(() => undefined)));
+  if (typeof out === 'string') throw new Error('Sortie ffmpeg inattendue');
+  return new Blob([out.slice().buffer], { type: 'audio/mpeg' });
 }
 
 async function encodeAac(muxer: Muxer<ArrayBufferTarget>, mix: AudioBuffer, signal: AbortSignal): Promise<void> {
@@ -351,8 +421,7 @@ async function encodeAac(muxer: Muxer<ArrayBufferTarget>, mix: AudioBuffer, sign
 async function exportWithFFmpeg(
   project: Project,
   mix: AudioBuffer,
-  width: number,
-  height: number,
+  { width, height, fps: FPS }: Format,
   totalFrames: number,
   report: (stage: ExportProgress['stage'], progress: number, frame?: number) => void,
   signal: AbortSignal,
@@ -371,7 +440,7 @@ async function exportWithFFmpeg(
       const n = Math.min(chunk, totalFrames - s);
       for (let i = 0; i < n; i++) {
         assertNotAborted(signal);
-        await renderFrameAt(ctx, width, height, project, s + i, seeker);
+        await renderFrameAt(ctx, width, height, project, (s + i) / FPS, FPS, seeker);
         const blob = await new Promise<Blob | null>((r) => {
           canvas.toBlob(r, 'image/jpeg', 0.92);
         });
@@ -410,7 +479,7 @@ async function exportWithFFmpeg(
 }
 
 /** Nom de fichier propre pour le téléchargement. */
-export function exportFileName(name: string): string {
+export function exportFileName(name: string, ext = 'mp4'): string {
   const base = name
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
@@ -418,6 +487,6 @@ export function exportFileName(name: string): string {
     .trim()
     .replace(/\s+/g, '-')
     .toLowerCase();
-  return `${base || 'montage'}.mp4`;
+  return `${base || 'montage'}.${ext}`;
 }
 

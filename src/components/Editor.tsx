@@ -2,7 +2,7 @@ import { useEffect, useState, type CSSProperties } from 'react';
 import { player } from '../engine/player';
 import type { Compat } from '../lib/compat';
 import { useEditor } from '../store/editor';
-import { deleteSelection, duplicateSelection, splitAtPlayhead } from '../store/actions';
+import { copySelection, deleteSelection, duplicateSelection, markRange, pasteClipboard, removeMarkedRange, selectAll, splitAtPlayhead, toggleMarker } from '../store/actions';
 import { usePlayback } from '../store/playback';
 import { useRecording } from '../store/recording';
 import { ExportDialog } from './ExportDialog';
@@ -61,6 +61,22 @@ export function Editor({ onHome, compat }: { onHome: () => void; compat: Compat 
         duplicateSelection();
         return;
       }
+      if (mod && !e.shiftKey && !e.altKey) {
+        // Un texte surligné à la souris garde le copier du navigateur
+        const textSelected = (window.getSelection()?.toString() ?? '') !== '';
+        const key = e.key.toLowerCase();
+        if ((key === 'c' || key === 'x') && !textSelected && copySelection()) {
+          e.preventDefault();
+          if (key === 'x') deleteSelection();
+        } else if (key === 'v') {
+          e.preventDefault();
+          pasteClipboard();
+        } else if (key === 'a') {
+          e.preventDefault();
+          selectAll();
+        }
+        return;
+      }
       if (mod || e.altKey) return;
       // Les boutons gardent leur comportement clavier natif pour Espace et Entrée
       const onButton = e.target instanceof HTMLButtonElement || (e.target instanceof HTMLElement && e.target.getAttribute('role') === 'separator');
@@ -111,15 +127,30 @@ export function Editor({ onHome, compat }: { onHome: () => void; compat: Compat 
           e.preventDefault();
           splitAtPlayhead();
           break;
+        case 'm':
+        case 'M':
+          toggleMarker();
+          break;
+        case 'i':
+        case 'I':
+          markRange('start');
+          break;
+        case 'o':
+        case 'O':
+          markRange('end');
+          break;
         case 'Delete':
         case 'Backspace':
-          if (ed.selection) {
+          if (e.shiftKey && removeMarkedRange()) {
+            e.preventDefault();
+          } else if (ed.selection) {
             e.preventDefault();
             deleteSelection();
           }
           break;
         case 'Escape':
           ed.select(null);
+          ed.setRange(null);
           break;
       }
     };

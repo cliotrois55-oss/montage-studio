@@ -45,4 +45,36 @@ if (!existsSync(music)) {
     '-ac', '2', '-c:a', 'libmp3lame', '-b:a', '128k', music,
   ]);
 }
+const make = (name, args) => {
+  const out = join(dir, name);
+  if (!existsSync(out)) run([...args, out]);
+};
+const tone = (d) => ['-f', 'lavfi', '-i', `sine=frequency=500:duration=${d}:sample_rate=48000`];
+const scene = (d, size = '640x360') => ['-f', 'lavfi', '-i', `testsrc2=size=${size}:rate=25:duration=${d}`];
+// Photos
+make('photo.jpg', ['-f', 'lavfi', '-i', 'color=c=0xC04040:size=1200x800', '-frames:v', '1']);
+make('logo.png', ['-f', 'lavfi', '-i', 'color=c=0x00FF00:size=300x300', '-frames:v', '1', '-pix_fmt', 'rgba']);
+make('photo.bmp', ['-f', 'lavfi', '-i', 'testsrc2=size=800x600', '-frames:v', '1']);
+make('photo.tiff', ['-f', 'lavfi', '-i', 'testsrc2=size=800x600', '-frames:v', '1']);
+make('anime.gif', ['-f', 'lavfi', '-i', 'testsrc2=size=320x240:rate=10:duration=2']);
+// Vidéos
+make('clip.mkv', [...scene(2), ...tone(2), '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'ac3', '-shortest']);
+make('clip.avi', [...scene(2), ...tone(2), '-c:v', 'mpeg4', '-c:a', 'libmp3lame', '-shortest']);
+make('clip.wmv', [...scene(2), ...tone(2), '-c:v', 'wmv2', '-c:a', 'wmav2', '-shortest']);
+make('clip.webm', [...scene(2), ...tone(2), '-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-c:a', 'libopus', '-shortest']);
+make('clip.mpg', [...scene(2), ...tone(2), '-c:v', 'mpeg2video', '-c:a', 'mp2', '-shortest']);
+// Sons
+make('son.wav', tone(2));
+make('son.flac', tone(2));
+make('son.ogg', [...tone(2), '-c:a', 'libopus']);
+make('son.aiff', tone(2));
+make('son.wma', [...tone(2), '-c:a', 'wmav2']);
+make('son.m4a', [...tone(2), '-c:a', 'aac']);
+// Voix simulée : 1 s de son, 2 s de silence, 1 s de son, 1 s de silence, 1 s de son
+make('pauses.mp4', [
+  ...scene(6, '720x1280'), '-f', 'lavfi', '-i', "aevalsrc='0.4*sin(2*PI*220*t)*(lt(t,1)+between(t,3,4)+gte(t,5))':d=6:s=48000",
+  '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-g', '25', '-c:a', 'aac', '-shortest', '-movflags', '+faststart',
+]);
+// Percussions à 120 battements par minute
+make('rythme.mp3', ['-f', 'lavfi', '-i', "aevalsrc='0.8*sin(2*PI*90*t)*exp(-18*mod(t,0.5))':d=12:s=44100", '-c:a', 'libmp3lame']);
 console.log('Fixtures prêtes dans', dir);

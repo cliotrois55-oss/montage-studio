@@ -1,12 +1,16 @@
 import { FRAME } from '../lib/timecode';
-import { layoutVideo, projectDuration, videoClipAt, type PlacedVideoClip } from '../lib/timeline';
+import { sceneAt, sceneLayers, type Layer } from '../lib/scene';
+import { layoutVideo, projectDuration, speedOf } from '../lib/timeline';
+import { usedFonts } from '../lib/fonts';
 import type { Project } from '../lib/types';
 import { currentProject, useEditor } from '../store/editor';
 import { usePlayback } from '../store/playback';
-import { audioSegments, scheduleAudio } from './audioGraph';
-import { mediaAudio, mediaUrl } from './mediaCache';
+import { audioSegments, limiter, scheduleAudio } from './audioGraph';
+import { prepareAudio, type Prepared } from './audioPrep';
+import { cachedImage, loadImage } from './imageCache';
+import { mediaUrl } from './mediaCache';
 import { drawFrame, ensureFonts } from './render';
-import { createHiddenVideo, disposeVideo } from './videoHost';
+import { createHiddenVideo, disposeVideo, isAppleWebKit } from './videoHost';
 
 interface Slot {
   clipId: string;
@@ -17,10 +21,14 @@ interface Slot {
   pendingSeek: number | null;
 }
 
+/** Délai avant de considérer une vidéo bloquée (Safari). */
+const STALL_MS = 700;
+
 /**
  * Moteur de lecture : horloge Web Audio, vidéos synchronisées et composition sur canvas.
  */
 class Player {
+  private stallDelay = STALL_MS;
   private canvas: HTMLCanvasElement | null = null;
   private ctx2d: CanvasRenderingContext2D | null = null;
   private audioCtx: AudioContext | null = null;
@@ -40,6 +48,7 @@ class Player {
   constructor() {
     useEditor.subscribe((s, prev) => {
       if (s.history?.present === prev.history?.present) return;
+      this.loadFonts(s.history?.present ?? null);
       if (usePlayback.getState().playing && usePlayback.getState().rate > 0) {
         // Le montage a changé pendant la lecture : on reprogramme le son
         void this.restart();
@@ -79,7 +88,7 @@ class Player {
     if (!this.audioCtx) {
       this.audioCtx = new AudioContext({ latencyHint: 'interactive' });
       this.master = this.audioCtx.createGain();
-      this.master.connect(this.audioCtx.destination);
+      this.master.connect(limiter(this.audioCtx, this.audioCtx.destination));
     }
     return this.audioCtx;
   }
@@ -166,7 +175,7 @@ class Player {
     if (!this.raf) this.loop();
   }
 
-  private startClock(project: Project, buffers: Map<string, AudioBuffer | null>): void {
+  private startClock(project: Project, buffers: Map<string, Prepared | null>): void {
     const ctx = this.audioContext();
     const from = usePlayback.getState().time;
     const latency = 0.06;
@@ -185,10 +194,8 @@ class Player {
     this.stopAudio = null;
   }
 
-  private async loadBuffers(project: Project): Promise<Map<string, AudioBuffer | null>> {
-    const ids = [...new Set(audioSegments(project).map((s) => s.mediaId))];
-    const entries = await Promise.all(ids.map(async (id) => [id, await mediaAudio(id)] as const));
-    return new Map(entries);
+  private loadBuffers(project: Project): Promise<Map<string, Prepared | null>> {
+    return prepareAudio(this.muteAudio ? [] : audioSegments(project));
   }
 
   /* ---------- Boucle de rendu ---------- */
@@ -226,50 +233,76 @@ class Player {
     this.draw(project, t);
   };
 
+  private isImage(project: Project, mediaId: string): boolean {
+    if (project.media.find((m) => m.id === mediaId)?.kind !== 'image') return false;
+    if (!cachedImage(mediaId)) void loadImage(mediaId).then((img) => {
+      if (img) this.requestStill();
+    });
+    return true;
+  }
+
+  private fontKey = '';
+
+  private loadFonts(project: Project | null): void {
+    const key = usedFonts(project).join();
+    if (key === this.fontKey) return;
+    this.fontKey = key;
+    void ensureFonts(project).then(() => {
+      this.requestStill();
+    });
+  }
+
   private syncVideos(project: Project, t: number, rate: number): void {
-    const placed = videoClipAt(project.videoClips, t);
-    const layout = layoutVideo(project.videoClips);
-    const next = placed ? layout[placed.index + 1] : layout.find((p) => p.start > t);
     const keep = new Set<string>();
-    if (placed) {
-      keep.add(placed.clip.id);
-      const slot = this.slot(placed);
-      if (slot.ready) {
-        const target = placed.clip.in + (t - placed.start);
-        const v = slot.video;
-        if (v.playbackRate !== rate) v.playbackRate = rate;
-        if (Math.abs(v.currentTime - target) > 0.15 || v.paused) {
-          if (Math.abs(v.currentTime - target) > 0.05) v.currentTime = target;
-          if (v.paused) void v.play().catch(() => undefined);
-        }
+    for (const layer of sceneLayers(sceneAt(project, t))) {
+      keep.add(layer.clip.id);
+      if (this.isImage(project, layer.clip.mediaId)) continue;
+      const slot = this.slot(layer.clip.id, layer.clip.mediaId, layer.src);
+      if (!slot.ready) continue;
+      const v = slot.video;
+      if (layer.held) {
+        if (!v.paused) v.pause();
+        if (Math.abs(v.currentTime - layer.src) > 0.05 && !v.seeking) v.currentTime = layer.src;
+        continue;
+      }
+      const speed = Math.min(16, Math.max(0.0625, rate * speedOf(layer.clip)));
+      if (v.playbackRate !== speed) v.playbackRate = speed;
+      const tolerance = 0.15 * Math.max(1, speed);
+      if (Math.abs(v.currentTime - layer.src) > tolerance || v.paused) {
+        if (Math.abs(v.currentTime - layer.src) > 0.05) v.currentTime = layer.src;
+        if (v.paused) void v.play().catch(() => undefined);
       }
     }
-    if (next) {
-      keep.add(next.clip.id);
-      const slot = this.slot(next);
-      if (slot.ready && !slot.video.seeking && Math.abs(slot.video.currentTime - next.clip.in) > 0.05 && slot.video.paused) {
-        slot.video.currentTime = next.clip.in;
-      }
+    // Prépare ce qui arrive dans les deux prochaines secondes, et toujours le clip suivant
+    const soon = t + 2;
+    const layout = layoutVideo(project.videoClips);
+    const next = layout.find((p) => p.start > t);
+    const upcoming = [
+      ...(next ? [{ clip: next.clip, start: next.start, half: next.clip.transition ? next.clip.transition.duration / 2 : 0 }] : []),
+      ...(project.overlays ?? []).filter((o) => o.start > t && o.start < soon).map((o) => ({ clip: o, start: o.start, half: 0 })),
+    ];
+    for (const u of upcoming) {
+      if (keep.has(u.clip.id)) continue;
+      keep.add(u.clip.id);
+      if (this.isImage(project, u.clip.mediaId)) continue;
+      const first = Math.max(0, u.clip.in - u.half * speedOf(u.clip));
+      const slot = this.slot(u.clip.id, u.clip.mediaId, first);
+      if (slot.ready && !slot.video.seeking && slot.video.paused && Math.abs(slot.video.currentTime - first) > 0.05) slot.video.currentTime = first;
     }
     this.prune(keep);
   }
 
-  private slot(placed: PlacedVideoClip): Slot {
-    const existing = this.slots.get(placed.clip.id);
-    if (existing && existing.mediaId === placed.clip.mediaId) return existing;
+  private slot(clipId: string, mediaId: string, at: number): Slot {
+    const existing = this.slots.get(clipId);
+    if (existing && existing.mediaId === mediaId) return existing;
     if (existing) disposeVideo(existing.video);
     const video = createHiddenVideo();
-    const slot: Slot = {
-      clipId: placed.clip.id,
-      mediaId: placed.clip.mediaId,
-      video,
-      ready: false,
-      seeking: false,
-      pendingSeek: null,
-    };
-    this.slots.set(placed.clip.id, slot);
+    const slot: Slot = { clipId, mediaId, video, ready: false, seeking: false, pendingSeek: null };
+    this.slots.set(clipId, slot);
     video.addEventListener('loadeddata', () => {
       slot.ready = true;
+      // Demandé avant le chargement, ce déplacement bloquerait Safari sur la première image
+      if (this.isPlaying && Math.abs(video.currentTime - at) > 0.05) video.currentTime = at;
       this.requestStill();
     });
     video.addEventListener('seeked', () => {
@@ -284,10 +317,9 @@ class Player {
     video.addEventListener('error', () => {
       slot.ready = false;
     });
-    void mediaUrl(placed.clip.mediaId).then((url) => {
-      if (url && this.slots.get(placed.clip.id) === slot) {
+    void mediaUrl(mediaId).then((url) => {
+      if (url && this.slots.get(clipId) === slot) {
         video.src = url;
-        video.currentTime = placed.clip.in;
       }
     });
     return slot;
@@ -304,6 +336,21 @@ class Player {
     }
     slot.seeking = true;
     slot.video.currentTime = target;
+    if (!isAppleWebKit()) return;
+    // Safari cesse parfois de répondre après de nombreux déplacements : on recrée la vidéo
+    const { video } = slot;
+    let answered = false;
+    video.addEventListener('seeked', () => {
+      answered = true;
+      this.stallDelay = STALL_MS;
+    }, { once: true });
+    setTimeout(() => {
+      if (answered || this.isPlaying || this.slots.get(slot.clipId) !== slot) return;
+      this.stallDelay = Math.min(8000, this.stallDelay * 2);
+      disposeVideo(video);
+      this.slots.delete(slot.clipId);
+      this.requestStill();
+    }, this.stallDelay);
   }
 
   private prune(keep: Set<string>): void {
@@ -329,19 +376,21 @@ class Player {
   }
 
   private renderStill(project: Project, t: number): void {
-    const placed = videoClipAt(project.videoClips, t);
     const keep = new Set<string>();
-    if (placed) {
-      keep.add(placed.clip.id);
-      const slot = this.slot(placed);
-      if (slot.ready) {
-        if (!slot.video.paused) slot.video.pause();
-        const target = Math.min(placed.clip.in + (t - placed.start) + 0.25 * FRAME, Math.max(0, slot.video.duration - 0.001));
-        this.seekSlot(slot, target);
-      }
+    for (const layer of sceneLayers(sceneAt(project, t))) {
+      keep.add(layer.clip.id);
+      if (this.isImage(project, layer.clip.mediaId)) continue;
+      this.stillLayer(layer);
     }
     this.prune(keep);
     this.draw(project, t);
+  }
+
+  private stillLayer(layer: Layer): void {
+    const slot = this.slot(layer.clip.id, layer.clip.mediaId, layer.src);
+    if (!slot.ready) return;
+    if (!slot.video.paused) slot.video.pause();
+    this.seekSlot(slot, Math.min(layer.src + 0.25 * FRAME, Math.max(0, slot.video.duration - 0.001)));
   }
 
   private drawCurrent(): void {
@@ -353,10 +402,15 @@ class Player {
     const canvas = this.canvas;
     const ctx = this.ctx2d;
     if (!canvas || !ctx) return;
+    const logo = project.watermark?.mediaId;
+    if (logo) this.isImage(project, logo);
+    const clips = new Map([...project.videoClips, ...(project.overlays ?? [])].map((c) => [c.id, c.mediaId]));
     drawFrame(ctx, canvas.width, canvas.height, {
       project,
       time: t,
       source: (clipId) => {
+        const img = cachedImage(clips.get(clipId) ?? '');
+        if (img) return img;
         const s = this.slots.get(clipId);
         return s?.ready && s.video.readyState >= 2 ? s.video : null;
       },

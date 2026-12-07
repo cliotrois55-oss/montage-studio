@@ -97,3 +97,18 @@ export async function convertToMp4(file: Blob, onProgress?: (p: number) => void,
     if (!signal?.aborted) await ff.deleteFile(input).catch(() => undefined);
   }
 }
+
+/** Convertit un fichier avec ffmpeg et renvoie le résultat (son ou image que le navigateur ne lit pas). */
+export async function convertFile(file: Blob, args: string[], output: string, type: string, onProgress?: (p: number) => void, signal?: AbortSignal): Promise<Blob> {
+  const ff = await getFFmpeg();
+  await ff.writeFile('entree.bin', new Uint8Array(await file.arrayBuffer()));
+  try {
+    await runFFmpeg(['-i', 'entree.bin', ...args, output], onProgress, signal);
+    const data = await ff.readFile(output);
+    await ff.deleteFile(output).catch(() => undefined);
+    if (typeof data === 'string') throw new Error('Sortie ffmpeg inattendue');
+    return new Blob([data.slice().buffer], { type });
+  } finally {
+    if (!signal?.aborted) await ff.deleteFile('entree.bin').catch(() => undefined);
+  }
+}

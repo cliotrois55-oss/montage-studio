@@ -3,8 +3,6 @@ dist
 public/ffmpeg
 test-results
 playwright-report
-tests/fixtures/*.mp4
-tests/fixtures/*.mov
-tests/fixtures/*.mp3
+tests/fixtures/*
 .DS_Store
 *.tsbuildinfo

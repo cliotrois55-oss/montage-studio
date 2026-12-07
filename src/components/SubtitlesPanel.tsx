@@ -1,14 +1,17 @@
-import type { ReactNode } from 'react';
 import { create } from 'zustand';
 import { CancelledError } from '../engine/ffmpeg';
 import { player } from '../engine/player';
 import { NoSpeechError, transcribe, type TranscribeStatus } from '../engine/transcribe';
-import { cueText, retextCue, retimeCue, toSrt } from '../lib/subtitles';
-import type { Language, SubtitleCue, SubtitleSettings, SubtitleStyle } from '../lib/types';
+import { translateCues, type TranslateStatus } from '../engine/translate';
+import { SUBTITLE_STYLE_IDS } from '../lib/project';
+import { autoEmphasis, cueText, detectLanguage, retextCue, retimeCue, toSrt } from '../lib/subtitles';
+import type { Language, SubtitleCue, SubtitleSettings, SubtitleShow, SubtitleStyle } from '../lib/types';
+import { importSubtitles } from '../store/actions';
 import { useEditor, currentProject, useProject } from '../store/editor';
 import { notify } from '../store/notices';
 import { usePlayback } from '../store/playback';
 import { WHISPER_MODELS, type WhisperModel } from '../workers/whisperProtocol';
+import { Chips, Fold, LookFields } from './controls';
 import { Icon } from './Icon';
 import { TimeInput } from './TimeInput';
 
@@ -18,9 +21,10 @@ interface JobState {
   controller: AbortController | null;
   language: Language | null;
   model: WhisperModel;
+  translating: TranslateStatus | null;
 }
 
-const useJob = create<JobState>(() => ({ running: false, status: null, controller: null, language: null, model: 'precis' }));
+const useJob = create<JobState>(() => ({ running: false, status: null, controller: null, language: null, model: 'precis', translating: null }));
 
 const LANG_LABEL: Record<Language, string> = { fr: 'Français', en: 'Anglais' };
 
@@ -77,6 +81,25 @@ async function generate() {
   }
 }
 
+async function translate() {
+  const subs = currentProject()?.subtitles;
+  if (!subs?.cues.length) return;
+  const from = subs.language ?? detectLanguage(subs.cues.map(cueText).join(' '));
+  const controller = new AbortController();
+  useJob.setState({ controller, translating: { stage: 'telechargement', progress: 0, loaded: 0, total: 0 } });
+  try {
+    const result = await translateCues(subs.cues, from, (translating) => {
+      useJob.setState({ translating });
+    }, controller.signal);
+    updateSubs((s) => ({ ...s, language: from, show: s.show && s.show !== 'original' ? s.show : 'both', cues: s.cues.map((c) => ({ ...c, translation: result.get(c.id) ?? c.translation })) }));
+    notify({ tone: 'success', title: `Sous-titres traduits en ${from === 'fr' ? 'anglais' : 'français'}.`, help: 'Relis la traduction, surtout les versets : elle se corrige sous chaque sous-titre.' });
+  } catch (e) {
+    if (!(e instanceof CancelledError)) notify({ tone: 'error', title: 'La traduction a échoué.', help: 'Vérifie ta connexion internet (le traducteur est téléchargé une seule fois), puis réessaie.' });
+  } finally {
+    useJob.setState({ controller: null, translating: null });
+  }
+}
+
 function downloadSrt(cues: SubtitleCue[], name: string) {
   const blob = new Blob([toSrt(cues)], { type: 'application/x-subrip;charset=utf-8' });
   const url = URL.createObjectURL(blob);
@@ -117,7 +140,7 @@ function Progress({ status }: { status: TranscribeStatus }) {
   );
 }
 
-function CueRow({ cue, active }: { cue: SubtitleCue; active: boolean }) {
+function CueRow({ cue, active, showTranslation }: { cue: SubtitleCue; active: boolean; showTranslation: boolean }) {
   const select = useEditor((s) => s.select);
   const begin = useEditor((s) => s.beginGesture);
   const end = useEditor((s) => s.endGesture);
@@ -186,6 +209,34 @@ function CueRow({ cue, active }: { cue: SubtitleCue; active: boolean }) {
           }
         }}
       />
+      <div className="word-chips" role="group" aria-label="Mots importants">
+        {cue.words.map((w, i) => (
+          <button
+            key={i}
+            type="button"
+            aria-pressed={w.strong === true}
+            onClick={() => {
+              updateCue(cue.id, (c) => ({ ...c, words: c.words.map((x, k) => (k === i ? { ...x, strong: x.strong ? undefined : true } : x)) }));
+            }}
+          >
+            {w.text}
+          </button>
+        ))}
+      </div>
+      {showTranslation || cue.translation ? (
+        <textarea
+          className="textarea cue-translation"
+          rows={1}
+          aria-label="Traduction du sous-titre"
+          placeholder="Traduction"
+          defaultValue={cue.translation ?? ''}
+          key={`t${cue.translation ?? ''}`}
+          onBlur={(e) => {
+            const translation = e.target.value.trim() || undefined;
+            if (translation !== cue.translation) updateCue(cue.id, (c) => ({ ...c, translation }));
+          }}
+        />
+      ) : null}
     </li>
   );
 }
@@ -197,26 +248,15 @@ export function SubtitlesPanel() {
   if (!project) return null;
   const subs = project.subtitles;
   const hasCues = subs.cues.length > 0;
-  const styles: { id: SubtitleStyle; label: string; swatch: ReactNode }[] = [
-    {
-      id: 'surligne',
-      label: 'Mot surligné',
-      swatch: (
-        <span className="sw-surligne">
-          la <b>Parole</b> de
-        </span>
-      ),
-    },
-    {
-      id: 'classique',
-      label: 'Classique',
-      swatch: (
-        <span className="sw-classique">
-          la <b>Parole</b> de
-        </span>
-      ),
-    },
-  ];
+  const labels: Record<SubtitleStyle, string> = {
+    surligne: 'Mot surligné',
+    classique: 'Classique',
+    karaoke: 'Karaoké',
+    impact: 'Impact',
+    minimal: 'Discret',
+    bulle: 'Bulles',
+  };
+  const busy = job.running || job.translating !== null;
 
   return (
     <div>
@@ -291,11 +331,20 @@ export function SubtitlesPanel() {
             </button>
           </>
         ) : (
-          <button type="button" className="btn btn-primary" onClick={() => void generate()} data-testid="generate-subs">
+          <button type="button" className="btn btn-primary" onClick={() => void generate()} disabled={busy} data-testid="generate-subs">
             <Icon name="captions" />
             {hasCues ? 'Refaire les sous-titres' : 'Créer les sous-titres'}
           </button>
         )}
+        <label className="btn btn-sm">
+          <Icon name="upload" size={16} />
+          Importer un fichier .srt ou .vtt
+          <input type="file" accept=".srt,.vtt" className="sr-only" data-testid="srt-input" onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = '';
+            if (f) void importSubtitles(f);
+          }} />
+        </label>
         {hasCues && subs.language ? (
           <p className="hint">
             Langue : {LANG_LABEL[subs.language].toLowerCase()}. Si ce n’est pas la bonne, choisis-la ci-dessus puis refais les sous-titres.
@@ -308,20 +357,73 @@ export function SubtitlesPanel() {
       {hasCues ? (
         <>
           <section className="inspector-section">
+            <h3>Mots importants</h3>
+            <p className="hint">Ils ressortent en couleur. Clique sur un mot dans la liste plus bas pour le choisir toi-même.</p>
+            <div className="row wrap">
+              <button type="button" className="btn btn-sm" data-testid="auto-emphasis" onClick={() => {
+                updateSubs((s) => ({ ...s, cues: autoEmphasis(s.cues) }));
+              }}>
+                <Icon name="star" size={16} />
+                Choisir automatiquement
+              </button>
+              {subs.cues.some((c) => c.words.some((w) => w.strong)) ? (
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => {
+                  updateSubs((s) => ({ ...s, cues: s.cues.map((c) => ({ ...c, words: c.words.map((w) => ({ ...w, strong: undefined })) })) }));
+                }}>
+                  Tout enlever
+                </button>
+              ) : null}
+            </div>
+          </section>
+          <section className="inspector-section">
+            <h3>Français et anglais</h3>
+            {job.translating ? (
+              <>
+                <div className="progress-box" role="status">
+                  {job.translating.stage === 'telechargement'
+                    ? `Téléchargement du traducteur (une seule fois) : ${Math.round(job.translating.loaded / 1e6)} / ${Math.round(job.translating.total / 1e6)} Mo`
+                    : `Traduction : ${Math.round(job.translating.progress * 100)} %`}
+                </div>
+                <button type="button" className="btn btn-sm" onClick={() => job.controller?.abort()}>
+                  Annuler
+                </button>
+              </>
+            ) : (
+              <button type="button" className="btn btn-sm" disabled={busy} data-testid="translate-subs" onClick={() => void translate()}>
+                <Icon name="globe" size={16} />
+                Traduire les sous-titres
+              </button>
+            )}
+            <Chips<SubtitleShow>
+              label="Langues affichées"
+              value={subs.show ?? 'original'}
+              options={[
+                ['original', 'Langue parlée'],
+                ['both', 'Les deux'],
+                ['translation', 'Traduction'],
+              ]}
+              onChange={(show) => {
+                updateSubs((s) => ({ ...s, show }));
+              }}
+            />
+          </section>
+          <section className="inspector-section">
             <h3>Apparence</h3>
             <div className="style-picker two" role="group" aria-label="Style des sous-titres">
-              {styles.map((s) => (
+              {SUBTITLE_STYLE_IDS.map((id) => (
                 <button
-                  key={s.id}
+                  key={id}
                   type="button"
                   className="style-swatch"
-                  aria-pressed={subs.style === s.id}
+                  aria-pressed={subs.style === id}
                   onClick={() => {
-                    updateSubs((x) => ({ ...x, style: s.id }));
+                    updateSubs((x) => ({ ...x, style: id }));
                   }}
                 >
-                  {s.swatch}
-                  <span>{s.label}</span>
+                  <span className={`sw-${id}`}>
+                    la <b>Parole</b> <i>de</i>
+                  </span>
+                  <span>{labels[id]}</span>
                 </button>
               ))}
             </div>
@@ -345,6 +447,11 @@ export function SubtitlesPanel() {
                 }}
               />
             </label>
+            <Fold title="Police, couleurs et animation">
+              <LookFields look={subs} subtitles colorFallback="#ffffff" onChange={(patch) => {
+                updateSubs((s) => ({ ...s, ...patch }));
+              }} />
+            </Fold>
             <label className="check">
               <input
                 type="checkbox"
@@ -384,7 +491,7 @@ export function SubtitlesPanel() {
             </div>
             <ul className="cue-list">
               {subs.cues.map((c) => (
-                <CueRow key={c.id} cue={c} active={time >= c.start && time < c.end} />
+                <CueRow key={c.id} cue={c} active={time >= c.start && time < c.end} showTranslation={(subs.show ?? 'original') !== 'original'} />
               ))}
             </ul>
           </section>

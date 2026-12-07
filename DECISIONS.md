@@ -25,10 +25,10 @@ Chaque fois que le cahier des charges laissait un choix ouvert, voici ce qui a �
 ## Image et textes
 
 15. **Recadrage** : à 100 %, la vidéo remplit tout le cadre (comme Instagram). On peut zoomer de 30 % à 400 % (molette, pincement ou curseur) et déplacer l'image en la glissant dans l'aperçu. Le bouton « Remplir le cadre » remet à zéro.
-16. **Trois styles de texte** : *Titre* (grand, crème, ombre douce), *Bandeau* (pastille dorée), *Verset* (encadré sombre ; si le texte a plusieurs lignes, la dernière est la référence biblique, en doré). Espaces insécables de la typographie française (« », ! ? : ;).
-17. **Deux styles de sous-titres** : *Mot surligné* (le mot prononcé est posé sur une pastille dorée) et *Classique* (bande sombre, le mot prononcé en doré). Position réglable en glissant dans l'aperçu ou avec le curseur.
+16. **Styles de texte** (trois au départ, voir 55) : *Titre* (grand, crème, ombre douce), *Bandeau* (pastille dorée), *Verset* (encadré sombre ; si le texte a plusieurs lignes, la dernière est la référence biblique, en doré). Espaces insécables de la typographie française (« », ! ? : ;).
+17. **Styles de sous-titres** (deux au départ, voir 55) : *Mot surligné* (le mot prononcé est posé sur une pastille dorée) et *Classique* (bande sombre, le mot prononcé en doré). Position réglable en glissant dans l'aperçu ou avec le curseur.
 18. **Taille des textes proportionnelle au plus petit côté de l'image** : le rendu est le même en 9:16, 1:1 et 16:9.
-19. **Une seule police**, Instrument Sans (variable, auto-hébergée via Fontsource), pour l'interface et les textes incrustés. Elle a de vrais chiffres tabulaires pour les timecodes. Inter et Roboto écartés comme demandé.
+19. **Une seule police pour l'interface**, Instrument Sans (variable, auto-hébergée via Fontsource). Les textes incrustés ont cinq autres polices au choix (voir 55). Elle a de vrais chiffres tabulaires pour les timecodes. Inter et Roboto écartés comme demandé.
 
 ## Sous-titres automatiques
 
@@ -66,12 +66,30 @@ Chaque fois que le cahier des charges laissait un choix ouvert, voici ce qui a �
 
 38. **Palette** du cahier des charges, gardée telle quelle : fond #1D2230, panneaux #262C3C, séparations #353C4F, texte #ECE8E1, accent doré #E2B45E, rouge #E5484D. Textes secondaires éclaircis (#A3A9B6 et #979EAF) et rouge plus profond (#D13A3F) sous le texte blanc, pour un contraste AA partout. Couleurs de clips : bleu ardoise (vidéo), bordeaux (voix), olive (texte), vert d'eau (sous-titres).
 39. **Élément mémorable** : l'enregistrement de la voix. Pastille rouge « Enregistrer la voix » ; pendant la prise, la barre de transport devient rouge, le bouton devient un carré d'arrêt avec un halo qui pulse, le chrono défile, une forme d'onde blanche défile en direct sous l'aperçu et se dessine aussi sur la piste voix ; gros compte à rebours 3-2-1 sur l'aperçu. Le reste de l'interface reste sobre.
-40. **Sur téléphone**, les panneaux s'ouvrent par-dessus l'aperçu depuis la barre d'onglets du bas (Vidéos, Textes, Sous-titres, Réglages). Le bouton d'enregistrement reste toujours visible sous l'aperçu.
+40. **Sur téléphone**, les panneaux s'ouvrent par-dessus l'aperçu depuis la barre d'onglets du bas (Médias, Textes, Sous-titres, Réglages). Le bouton d'enregistrement reste toujours visible sous l'aperçu.
 41. **Sur ordinateur**, les colonnes et la timeline se redimensionnent à la souris ou au clavier (flèches sur la poignée).
-42. **Le site n'envoie rien en ligne.** Seuls téléchargements : le modèle Whisper (Hugging Face), une seule fois.
+42. **Le site n'envoie rien en ligne.** Seuls téléchargements : le modèle Whisper et, si on s'en sert, le traducteur (Hugging Face), une seule fois chacun.
 
 ## Musique (ajout après la V1)
 
 43. **Les sons importés (MP3, M4A, AAC, WAV) vont sur une piste « Musique »**, qui n'apparaît qu'une fois un son importé, pour garder la timeline simple. Le premier morceau commence au début de la vidéo, les suivants à la tête de lecture. Un clip son peut passer de la piste Musique à la piste Voix (et inversement) depuis le panneau Réglages, par exemple pour une voix off enregistrée sur le téléphone : seule la piste Voix sert aux sous-titres « Voix off ».
 44. **Volume de la musique à 35 % par défaut** (réglage « Musique » à côté de « Son des vidéos » et « Voix off »), pour rester sous la voix sans réglage.
 45. **Un morceau plus long que la vidéo est raccourci à la fin des vidéos**, avec un fondu de sortie de 1,5 s (et une entrée en douceur de 0,3 s). Si la vidéo est rallongée ensuite, on rallonge le morceau avec sa poignée.
+
+## Toutes les options de montage (deuxième ajout)
+
+46. **Tous les nouveaux réglages sont facultatifs dans le projet** : un projet enregistré avant s'ouvre sans conversion.
+47. **Formats de fichiers** : ce que le navigateur lit est gardé tel quel, le reste passe une seule fois par ffmpeg.wasm à l'import (AVI, WMV, MPG, WMA, AIFF…). Si seul le son est illisible (AC-3 d'un MKV), l'image n'est pas réencodée. Les photos HEIC sont converties par heic-to, les TIFF par ffmpeg, un GIF animé devient une vidéo.
+48. **Formats d'image** : 9:16, 4:5, 3:4, 1:1, 4:3, 16:9 et 21:9. Quand l'image ne remplit pas le cadre, le fond est noir, blanc ou flou.
+49. **Une photo dure 4 s avec un zoom lent.** Elle est traitée comme un très long rush : rogner, couper et accélérer marchent comme pour une vidéo.
+50. **Les transitions sont à cheval sur la coupe et ne changent pas la durée du montage** : la voix et les sous-titres restent calés. Chaque moitié est limitée à la moitié du clip.
+51. **La vitesse (×0,25 à ×4) garde la hauteur de la voix** (étirement WSOLA).
+52. **Les couleurs passent par une matrice WebGL**, car Safari sur iPhone n'a pas de filtres de canvas. Repli sur le processeur si WebGL manque.
+53. **Son** : la voix studio (souffle réduit, graves nettoyés, compression) est calculée sur l'appareil, sans modèle. La musique baisse sous la parole par défaut dans les nouveaux projets. Un bruit de fond constant n'est pas pris pour de la parole. Le micro est enregistré brut par défaut, sans le traitement du navigateur.
+54. **Retirer les silences** : pauses de plus de 0,5 s, avec 0,12 s de marge de chaque côté. Les « euh » sont retirés s'ils apparaissent dans les sous-titres.
+55. **Textes** : six styles de texte, six de sous-titres, six polices, couleurs, taille et animations. Les mots importants se choisissent automatiquement ou d'un clic.
+56. **Traduction français ↔ anglais sur l'appareil** (opus-mt, phrase par phrase, puis répartie sur les sous-titres). Elle est correcte mais littérale : « I shall not want » devient « je ne veux pas ». L'app invite donc à relire les versets.
+57. **Menu du clic droit** sur la timeline et les médias, appui long de 0,5 s au doigt. Sélection multiple avec Maj ou Ctrl/Cmd + clic, ou le bouton de la barre d'outils au doigt.
+58. **Les projets dupliqués et les modèles partagent les mêmes rushs**, sans les recopier. Un rush n'est effacé que si aucun projet ne l'utilise. Un modèle ne garde jamais la voix ni les sous-titres ; s'il a un clip de fin, les nouvelles vidéos se placent avant.
+59. **Sauvegarde `.montage`** : un seul fichier avec le projet et ses rushs, pour passer d'un appareil à l'autre.
+60. **Safari sur iPhone** : trois blocages corrigés. Un fichier relu du stockage n'a pas de type, ce qui ralentit ou empêche sa lecture : il est rétabli. Après une trentaine de déplacements, la vidéo cesse de répondre : elle est recréée. Un déplacement demandé avant le chargement fige l'aperçu : il attend. Dans le simulateur, l'export de 2 s est passé de 121 s à 2 s.

@@ -1,20 +1,28 @@
 import { newId } from '../lib/ids';
 import { saveMediaFile } from '../lib/storage';
 import type { MediaAsset } from '../lib/types';
-import { convertToMp4 } from './ffmpeg';
-import { forgetMedia, mediaAudio, primeMedia } from './mediaCache';
+import { CancelledError, convertFile, convertToMp4 } from './ffmpeg';
+import { declaresSound } from './isoAudio';
+import { forgetMedia, mediaAudio, primeMedia, withType } from './mediaCache';
 import { createHiddenVideo, disposeVideo, isAppleWebKit } from './videoHost';
 
 export const PEAKS_PER_SECOND = 20;
 const THUMB_COUNT = 8;
 const THUMB_HEIGHT = 120;
 
-export const ACCEPTED_MEDIA =
-  '.mp4,.mov,.m4v,.webm,video/mp4,video/quicktime,video/webm,.mp3,.m4a,.aac,.wav,audio/mpeg,audio/mp4,audio/x-m4a,audio/aac,audio/wav,audio/x-wav';
+const VIDEO_EXT = ['mp4', 'mov', 'm4v', 'webm', 'mkv', 'avi', 'wmv', 'flv', 'mpg', 'mpeg', 'ts', 'mts', 'm2ts', '3gp', '3g2', 'ogv', 'vob', 'mxf', 'divx'];
+const AUDIO_EXTS = ['mp3', 'm4a', 'm4b', 'aac', 'wav', 'flac', 'ogg', 'oga', 'opus', 'aif', 'aiff', 'wma', 'amr', 'caf', 'mka', 'ac3'];
+const IMAGE_EXT = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'bmp', 'svg', 'heic', 'heif', 'tif', 'tiff', 'jfif'];
+
+export const ACCEPTED_MEDIA = ['video/*', 'audio/*', 'image/*', ...[...VIDEO_EXT, ...AUDIO_EXTS, ...IMAGE_EXT, 'srt', 'vtt'].map((e) => `.${e}`)].join(',');
+
+/** Les photos n'ont pas de durée : on leur en donne une très longue, et le clip en prend quelques secondes au milieu. */
+export const IMAGE_SPAN = 3600;
+export const IMAGE_DEFAULT = 4;
 
 export class UnsupportedFileError extends Error {
   constructor(name: string) {
-    super(`« ${name} » n’est ni une vidéo (MP4, MOV, WebM) ni un son (MP3, M4A, WAV).`);
+    super(`« ${name} » n’est ni une vidéo, ni une photo, ni un son.`);
     this.name = 'UnsupportedFileError';
   }
 }
@@ -26,17 +34,25 @@ export class UndecodableError extends Error {
   }
 }
 
-const AUDIO_EXT = /\.(mp3|m4a|aac|wav)$/i;
+const ext = (file: File) => /\.([a-z0-9]+)$/i.exec(file.name)?.[1]?.toLowerCase() ?? '';
 
-/** Son (MP3, M4A, AAC, WAV). Testé avant la vidéo : un .m4a est parfois annoncé « video/mp4 ». */
+/** Son. Testé avant la vidéo : un .m4a est parfois annoncé « video/mp4 ». */
 export function isAudioFile(file: File): boolean {
-  return AUDIO_EXT.test(file.name) || /^audio\//.test(file.type);
+  return AUDIO_EXTS.includes(ext(file)) || (/^audio\//.test(file.type) && !VIDEO_EXT.includes(ext(file)));
+}
+
+export function isImageFile(file: File): boolean {
+  return IMAGE_EXT.includes(ext(file)) || /^image\//.test(file.type);
 }
 
 export function isVideoFile(file: File): boolean {
-  if (isAudioFile(file)) return false;
-  return /^video\//.test(file.type) || /\.(mp4|mov|m4v|webm)$/i.test(file.name);
+  if (isAudioFile(file) || isImageFile(file)) return false;
+  return VIDEO_EXT.includes(ext(file)) || /^video\//.test(file.type);
 }
+
+export const isSubtitleFile = (file: File): boolean => ['srt', 'vtt'].includes(ext(file));
+
+const baseName = (file: File) => file.name.replace(/\.[^.]+$/, '');
 
 interface Probe {
   video: HTMLVideoElement;
@@ -164,10 +180,10 @@ export async function importVideo(
   onProgress: (p: ImportProgress) => void,
   signal?: AbortSignal,
 ): Promise<MediaAsset> {
-  if (!isVideoFile(file)) throw new UnsupportedFileError(file.name);
+  if (!isVideoFile(file) && !isImageFile(file)) throw new UnsupportedFileError(file.name);
   onProgress({ stage: 'lecture', progress: 0 });
-  let blob: Blob = file;
-  let mimeType = file.type || 'video/mp4';
+  let blob = await withType(file);
+  let mimeType = blob.type || 'video/mp4';
   // Interrupteur réservé aux tests : force la conversion ffmpeg comme pour un HEVC illisible
   const forceConvert = (globalThis as unknown as Record<string, unknown>).__MONTAGE_FORCE_CONVERT__ === true;
   let probed = forceConvert ? null : await probe(blob);
@@ -191,10 +207,33 @@ export async function importVideo(
     const thumbs = await thumbnails(video, duration);
     onProgress({ stage: 'analyse', progress: 0.7 });
     primeMedia(id, blob);
-    const audio = await mediaAudio(id);
+    let audio = await mediaAudio(id);
+    if (!audio && (await declaresSound(blob))) {
+      // Image lisible mais son inconnu du navigateur (AC-3 d'un MKV…) : seul le son est converti
+      try {
+        const fixed = await convertFile(
+          blob,
+          ['-map', '0:v:0', '-map', '0:a:0', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-ac', '2', '-movflags', '+faststart'],
+          'sortie.mp4',
+          'video/mp4',
+          (p) => {
+            onProgress({ stage: 'conversion', progress: p });
+          },
+          signal,
+        );
+        forgetMedia(id);
+        primeMedia(id, fixed);
+        audio = await mediaAudio(id);
+        blob = fixed;
+        mimeType = 'video/mp4';
+      } catch (e) {
+        // Fichier trop gros pour la conversion : la vidéo est gardée sans son
+        if (e instanceof CancelledError) throw e;
+      }
+    }
     const asset: MediaAsset = {
       id,
-      name: file.name.replace(/\.[^.]+$/, ''),
+      name: baseName(file),
       kind: 'video',
       duration,
       width: video.videoWidth,
@@ -215,12 +254,28 @@ export async function importVideo(
 }
 
 /** Importe un fichier son (musique, voix enregistrée ailleurs). */
-export async function importAudio(file: File, onProgress: (p: ImportProgress) => void): Promise<MediaAsset> {
+export async function importAudio(file: File, onProgress: (p: ImportProgress) => void, signal?: AbortSignal): Promise<MediaAsset> {
   if (!isAudioFile(file)) throw new UnsupportedFileError(file.name);
   onProgress({ stage: 'analyse', progress: 0.2 });
   const id = newId();
-  primeMedia(id, file);
-  const audio = await mediaAudio(id);
+  let blob: Blob = file;
+  primeMedia(id, blob);
+  let audio = await mediaAudio(id);
+  if (!audio || audio.duration <= 0) {
+    // Format que le navigateur ne lit pas (WMA, AMR, AIFF, FLAC selon les appareils)
+    forgetMedia(id);
+    onProgress({ stage: 'conversion', progress: 0 });
+    try {
+      blob = await convertFile(file, ['-vn', '-c:a', 'aac', '-b:a', '192k'], 'son.m4a', 'audio/mp4', (progress) => {
+        onProgress({ stage: 'conversion', progress });
+      }, signal);
+    } catch (e) {
+      if (e instanceof CancelledError) throw e;
+      throw new UndecodableError(file.name);
+    }
+    primeMedia(id, blob);
+    audio = await mediaAudio(id);
+  }
   if (!audio || audio.duration <= 0) {
     forgetMedia(id);
     throw new UndecodableError(file.name);
@@ -228,7 +283,7 @@ export async function importAudio(file: File, onProgress: (p: ImportProgress) =>
   onProgress({ stage: 'enregistrement', progress: 0.8 });
   const asset: MediaAsset = {
     id,
-    name: file.name.replace(/\.[^.]+$/, ''),
+    name: baseName(file),
     kind: 'audio',
     duration: audio.duration,
     width: 0,
@@ -236,13 +291,108 @@ export async function importAudio(file: File, onProgress: (p: ImportProgress) =>
     hasAudio: true,
     thumbnails: [],
     peaks: computePeaks(audio),
-    size: file.size,
-    mimeType: file.type || 'audio/mpeg',
+    size: blob.size,
+    mimeType: blob.type || 'audio/mpeg',
     createdAt: Date.now(),
     imported: true,
   };
-  await saveMediaFile(id, file);
+  await saveMediaFile(id, blob);
   return asset;
+}
+
+/* ---------- Photos ---------- */
+
+async function decodeImage(blob: Blob): Promise<HTMLImageElement | null> {
+  const url = URL.createObjectURL(blob);
+  const img = new Image();
+  img.src = url;
+  try {
+    await img.decode();
+    return img.naturalWidth > 0 ? img : null;
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/** Un GIF est animé s'il contient plusieurs images (blocs de contrôle graphique). */
+export async function isAnimatedGif(file: Blob): Promise<boolean> {
+  const b = new Uint8Array(await file.arrayBuffer());
+  if (b[0] !== 0x47 || b[1] !== 0x49 || b[2] !== 0x46) return false;
+  let frames = 0;
+  for (let i = 0; i < b.length - 3; i++) if (b[i] === 0x21 && b[i + 1] === 0xf9 && b[i + 2] === 0x04 && ++frames > 1) return true;
+  return false;
+}
+
+const MAX_IMAGE = 4096;
+
+/** Importe une photo, un logo ou un autocollant. Les GIF animés deviennent des vidéos. */
+export async function importImage(file: File, onProgress: (p: ImportProgress) => void, signal?: AbortSignal): Promise<MediaAsset> {
+  if (ext(file) === 'gif' && (await isAnimatedGif(file))) return importVideo(file, onProgress, signal);
+  onProgress({ stage: 'lecture', progress: 0.1 });
+  let blob: Blob = file;
+  let img = await decodeImage(blob);
+  const heic = ['heic', 'heif'].includes(ext(file)) || /hei[cf]/.test(file.type);
+  if (!img) {
+    onProgress({ stage: 'conversion', progress: 0.3 });
+    try {
+      if (heic) {
+        const { heicTo } = await import('heic-to');
+        blob = await heicTo({ blob: file, type: 'image/jpeg', quality: 0.92 });
+      } else {
+        blob = await convertFile(file, ['-frames:v', '1'], 'image.png', 'image/png', undefined, signal);
+      }
+    } catch (e) {
+      if (e instanceof CancelledError) throw e;
+      throw new UndecodableError(file.name);
+    }
+    img = await decodeImage(blob);
+  }
+  if (!img) throw new UndecodableError(file.name);
+  onProgress({ stage: 'analyse', progress: 0.6 });
+  const draw = (maxSide: number) => {
+    const k = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(img.naturalWidth * k));
+    c.height = Math.max(1, Math.round(img.naturalHeight * k));
+    c.getContext('2d')?.drawImage(img, 0, 0, c.width, c.height);
+    return c;
+  };
+  let width = img.naturalWidth;
+  let height = img.naturalHeight;
+  const svg = ext(file) === 'svg' || file.type === 'image/svg+xml';
+  // Photo géante, HEIC ou SVG : enregistrée dans un format que tous les navigateurs relisent
+  if (heic || svg || Math.max(width, height) > MAX_IMAGE) {
+    const c = draw(svg ? 2048 : MAX_IMAGE);
+    const opaque = heic || /jpe?g|jfif/i.test(ext(file));
+    const out = await new Promise<Blob | null>((r) => {
+      c.toBlob(r, opaque ? 'image/jpeg' : 'image/png', 0.92);
+    });
+    if (out) {
+      blob = out;
+      width = c.width;
+      height = c.height;
+    }
+  }
+  const id = newId();
+  primeMedia(id, blob);
+  onProgress({ stage: 'enregistrement', progress: 0.9 });
+  await saveMediaFile(id, blob);
+  return {
+    id,
+    name: baseName(file),
+    kind: 'image',
+    duration: IMAGE_SPAN,
+    width,
+    height,
+    hasAudio: false,
+    thumbnails: [draw(160).toDataURL(/jpe?g/.test(blob.type) ? 'image/jpeg' : 'image/png', 0.7)],
+    peaks: [],
+    size: blob.size,
+    mimeType: blob.type || 'image/jpeg',
+    createdAt: Date.now(),
+  };
 }
 
 /** Crée un média audio (prise de voix) à partir d'un enregistrement. */

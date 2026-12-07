@@ -3,8 +3,8 @@ import { projectDuration } from '../lib/timeline';
 import type { Language, Project, SubtitleCue, SubtitleSource, Word } from '../lib/types';
 import type { WhisperModel, WhisperWorkerLike, WorkerMessage } from '../workers/whisperProtocol';
 import { audioSegments, renderMix } from './audioGraph';
+import { prepareAudio } from './audioPrep';
 import { CancelledError } from './ffmpeg';
-import { mediaAudio } from './mediaCache';
 
 declare global {
   // Doublure du worker Whisper utilisée par les tests de bout en bout.
@@ -59,8 +59,7 @@ export async function transcribe(
         : 'Les vidéos n’ont pas de son (ou il est coupé). Choisis « Voix off ».',
     );
   }
-  const ids = [...new Set(segs.map((s) => s.mediaId))];
-  const buffers = new Map(await Promise.all(ids.map(async (id) => [id, await mediaAudio(id)] as const)));
+  const buffers = await prepareAudio(segs);
   const duration = Math.max(...segs.map((s) => s.end), projectDuration(project));
   const mix = await renderMix(project, duration, buffers, { sampleRate: SAMPLE_RATE, channels: 1, ...mixOpts });
   const audio = mix.getChannelData(0).slice();

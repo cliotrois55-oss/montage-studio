@@ -1,3 +1,4 @@
+import { newId } from './ids';
 import { parseProject, serializeProject, summarize } from './project';
 import type { Project, ProjectSummary } from './types';
 
@@ -109,7 +110,17 @@ export async function deleteProject(p: Project): Promise<void> {
   tx.objectStore(PROJECTS).delete(p.id);
   tx.objectStore(SUMMARIES).delete(p.id);
   await done(tx);
-  await Promise.all(p.media.map((m) => deleteMediaFile(m.id).catch(() => undefined)));
+  // Un projet dupliqué ou tiré d'un modèle partage ses rushs : on n'efface que ceux qui ne servent plus ailleurs
+  const others = await wrap(db.transaction(PROJECTS).objectStore(PROJECTS).getAll() as IDBRequest<string[]>);
+  await Promise.all(p.media.filter((m) => !others.some((raw) => raw.includes(m.id))).map((m) => deleteMediaFile(m.id).catch(() => undefined)));
+}
+
+/** Copie un projet. Les rushs ne sont pas recopiés : les deux projets utilisent les mêmes fichiers. */
+export async function copyProject(p: Project, changes: Partial<Project>): Promise<Project> {
+  const now = Date.now();
+  const copy: Project = { ...p, createdAt: now, updatedAt: now, ...changes, id: newId() };
+  await saveProject(copy);
+  return copy;
 }
 
 /* ---------- Fichiers médias ---------- */

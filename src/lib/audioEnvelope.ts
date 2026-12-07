@@ -50,6 +50,12 @@ export interface AudioSegment {
   /** Fondus propres au segment (s), sinon le fondu anti-clic */
   fadeIn?: number;
   fadeOut?: number;
+  /** Vitesse de lecture (la hauteur du son est conservée) */
+  speed?: number;
+  studio?: boolean;
+  normalize?: boolean;
+  /** Enveloppe supplémentaire en temps de timeline (musique baissée sous la voix) */
+  duck?: readonly EnvelopePoint[];
 }
 
 export interface ScheduledSegment {
@@ -76,4 +82,37 @@ export function scheduleSegment(seg: AudioSegment, from: number, fade = AUTO_FAD
     duration: seg.end - effStart,
     envelope: points.map((p) => ({ t: p.t - from, v: p.v })),
   };
+}
+
+/* ---------- Baisse de la musique sous la voix ---------- */
+
+export const DUCK_LEVEL = 0.3;
+const DUCK_ATTACK = 0.25;
+const DUCK_RELEASE = 0.6;
+
+/** Enveloppe qui baisse la musique pendant les intervalles de parole. */
+export function duckEnvelope(speech: readonly { start: number; end: number }[], level = DUCK_LEVEL): EnvelopePoint[] {
+  const merged: { start: number; end: number }[] = [];
+  for (const r of [...speech].sort((a, b) => a.start - b.start)) {
+    const last = merged[merged.length - 1];
+    // Pas de remontée entre deux phrases proches : la musique « pomperait »
+    if (last && r.start - last.end < DUCK_ATTACK + DUCK_RELEASE + 0.4) last.end = Math.max(last.end, r.end);
+    else merged.push({ start: r.start, end: r.end });
+  }
+  return merged.flatMap((r) => [
+    { t: r.start - DUCK_ATTACK, v: 1 },
+    { t: r.start, v: level },
+    { t: r.end, v: level },
+    { t: r.end + DUCK_RELEASE, v: 1 },
+  ]);
+}
+
+/** Valeur d'une enveloppe prolongée par ses extrémités. */
+export function heldEnvelopeAt(points: readonly EnvelopePoint[], t: number): number {
+  const first = points[0];
+  const last = points[points.length - 1];
+  if (!first || !last) return 1;
+  if (t <= first.t) return first.v;
+  if (t >= last.t) return last.v;
+  return envelopeAt(points, t);
 }

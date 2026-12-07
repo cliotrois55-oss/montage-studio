@@ -1,12 +1,27 @@
 import { useEffect, useState } from 'react';
-import { deleteProject, listProjects, loadProject, saveProject, sweepOrphanMedia } from '../lib/storage';
+import { exportFileName } from '../engine/exporter';
+import { packProject, unpackProject } from '../engine/projectFile';
+import { ProjectFormatError } from '../lib/project';
+import { copyProject, deleteProject, isQuotaError, listProjects, loadProject, saveProject, sweepOrphanMedia } from '../lib/storage';
+import { templateFrom, type TemplateParts } from '../lib/template';
 import { formatDuration } from '../lib/timecode';
-import type { ProjectSummary } from '../lib/types';
+import type { AspectRatio, ProjectSummary } from '../lib/types';
+import { saveBlob } from './saveBlob';
+import { openMenu } from './menuStore';
 import { notify } from '../store/notices';
+import { Check } from './controls';
 import { ConfirmDialog, Dialog } from './Dialog';
 import { Icon } from './Icon';
 
-const ASPECT_NAMES = { '9:16': 'Vertical', '1:1': 'Carré', '16:9': 'Horizontal' } as const;
+const ASPECT_NAMES: Record<AspectRatio, string> = {
+  '9:16': 'Vertical',
+  '4:5': 'Portrait 4:5',
+  '3:4': 'Portrait 3:4',
+  '1:1': 'Carré',
+  '4:3': 'Classique 4:3',
+  '16:9': 'Horizontal',
+  '21:9': 'Cinéma',
+};
 const dateFmt = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
 
 export function Home({ onOpen, onCreate }: { onOpen: (id: string) => void; onCreate: () => void }) {
@@ -56,6 +71,58 @@ export function Home({ onOpen, onCreate }: { onOpen: (id: string) => void; onCre
     refresh();
   };
 
+  const [toTemplate, setToTemplate] = useState<ProjectSummary | null>(null);
+  const [parts, setParts] = useState<TemplateParts>({ intro: false, outro: false, texts: true, music: true });
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const withProject = async (s: ProjectSummary, fn: (p: NonNullable<Awaited<ReturnType<typeof loadProject>>>) => Promise<void>, fail: string) => {
+    try {
+      const p = await loadProject(s.id);
+      if (p) await fn(p);
+    } catch {
+      notify({ tone: 'error', title: fail, help: 'Vérifie l’espace libre sur l’appareil, puis réessaie.' });
+    }
+    setBusy(null);
+    refresh();
+  };
+  const duplicate = (s: ProjectSummary) => withProject(s, async (p) => {
+    await copyProject(p, { name: `${p.name} (copie)` });
+  }, 'Le projet n’a pas pu être dupliqué.');
+  const startFrom = (s: ProjectSummary) =>
+    withProject(s, async (p) => {
+      const copy = await copyProject(p, { name: 'Nouveau projet', template: undefined });
+      onOpen(copy.id);
+    }, 'Le modèle n’a pas pu être ouvert.');
+  const makeTemplate = (s: ProjectSummary) => {
+    setToTemplate(null);
+    return withProject(s, async (p) => {
+      const clean = name.trim() || p.name;
+      await copyProject(p, { ...templateFrom(p, parts), name: clean, template: true });
+      notify({ tone: 'success', title: `Modèle « ${clean} » enregistré.`, help: 'Il est en haut de la liste de tes projets.' });
+    }, 'Le modèle n’a pas pu être enregistré.');
+  };
+  const backup = (s: ProjectSummary) => {
+    setBusy('Préparation de la sauvegarde…');
+    return withProject(s, async (p) => {
+      saveBlob(await packProject(p), exportFileName(p.name, 'montage'));
+    }, 'La sauvegarde a échoué.');
+  };
+  const restore = async (file: File) => {
+    setBusy('Ouverture de la sauvegarde…');
+    try {
+      const p = await unpackProject(file);
+      notify({ tone: 'success', title: `« ${p.name} » est ajouté à tes projets.` });
+    } catch (e) {
+      if (e instanceof ProjectFormatError) notify({ tone: 'error', title: e.message, help: 'Choisis un fichier qui se termine par .montage.' });
+      else if (isQuotaError(e)) notify({ tone: 'error', title: 'Pas assez de place pour ouvrir cette sauvegarde.', help: 'Supprime d’anciens projets, puis réessaie.' });
+      else notify({ tone: 'error', title: 'La sauvegarde n’a pas pu être ouverte.', help: 'Copie à nouveau le fichier, puis réessaie.' });
+    }
+    setBusy(null);
+    refresh();
+  };
+  const templates = projects?.filter((p) => p.template) ?? [];
+  const montages = projects?.filter((p) => !p.template) ?? [];
+
   return (
     <main className="home">
       <div className="home-inner">
@@ -67,22 +134,63 @@ export function Home({ onOpen, onCreate }: { onOpen: (id: string) => void; onCre
             </div>
             <h1>Tes projets</h1>
           </div>
-          <button type="button" className="btn btn-primary" onClick={onCreate}>
-            <Icon name="plus" />
-            Créer un projet
-          </button>
+          <div className="row wrap">
+            <label className="btn">
+              <Icon name="upload" />
+              Ouvrir une sauvegarde
+              <input type="file" accept=".montage,application/octet-stream" className="sr-only" data-testid="restore-input" onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = '';
+                if (f) void restore(f);
+              }} />
+            </label>
+            <button type="button" className="btn btn-primary" onClick={onCreate}>
+              <Icon name="plus" />
+              Créer un projet
+            </button>
+          </div>
         </header>
+        {busy ? <p className="hint" role="status">{busy}</p> : null}
+
+        {templates.length ? (
+          <section className="templates" aria-label="Modèles">
+            <h2>Partir d’un modèle</h2>
+            <ul>
+              {templates.map((t) => (
+                <li key={t.id}>
+                  <button type="button" className="btn" onClick={() => void startFrom(t)}>
+                    <Icon name="star" size={16} />
+                    {t.name}
+                  </button>
+                  <button type="button" className="btn btn-ghost btn-icon" aria-label={`Actions du modèle « ${t.name} »`} onClick={(e) => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    openMenu(r.left, r.bottom, [
+                      { label: 'Modifier le modèle', icon: 'edit', run: () => {
+                        onOpen(t.id);
+                      } },
+                      { label: 'Supprimer le modèle', icon: 'trash', danger: true, run: () => {
+                        setToDelete(t);
+                      } },
+                    ]);
+                  }}>
+                    <Icon name="more" size={16} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
 
         {projects === null ? <p className="hint">Chargement…</p> : null}
-        {projects?.length === 0 ? (
+        {projects && montages.length === 0 ? (
           <div className="empty-home">
             <p>Aucun projet pour l’instant.</p>
             <p>Crée un projet, glisse tes vidéos dedans, enregistre ta voix : tout reste sur cet ordinateur, rien n’est envoyé en ligne.</p>
           </div>
         ) : null}
-        {projects && projects.length > 0 ? (
+        {montages.length > 0 ? (
           <ul className="project-list">
-            {projects.map((p) => (
+            {montages.map((p) => (
               <li key={p.id} className="project-row">
                 <div className="project-thumb" style={p.thumbnail ? { backgroundImage: `url(${p.thumbnail})` } : undefined}>
                   {p.thumbnail ? null : <Icon name="film" />}
@@ -100,6 +208,19 @@ export function Home({ onOpen, onCreate }: { onOpen: (id: string) => void; onCre
                   </span>
                 </button>
                 <div className="row">
+                  <button type="button" className="btn btn-ghost btn-icon" aria-label={`Plus d’actions pour « ${p.name} »`} onClick={(e) => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    openMenu(r.left, r.bottom, [
+                      { label: 'Dupliquer', icon: 'copy', run: () => void duplicate(p) },
+                      { label: 'Enregistrer comme modèle', icon: 'star', run: () => {
+                        setName(p.name);
+                        setToTemplate(p);
+                      } },
+                      { label: 'Sauvegarder dans un fichier', icon: 'download', run: () => void backup(p) },
+                    ]);
+                  }}>
+                    <Icon name="more" />
+                  </button>
                   <button
                     type="button"
                     className="btn btn-ghost btn-icon"
@@ -128,6 +249,48 @@ export function Home({ onOpen, onCreate }: { onOpen: (id: string) => void; onCre
         ) : null}
       </div>
 
+      {toTemplate ? (
+        <Dialog
+          title="Enregistrer comme modèle"
+          onClose={() => {
+            setToTemplate(null);
+          }}
+          actions={
+            <>
+              <button type="button" className="btn" onClick={() => {
+                setToTemplate(null);
+              }}>
+                Annuler
+              </button>
+              <button type="button" className="btn btn-primary" onClick={() => void makeTemplate(toTemplate)}>
+                Enregistrer le modèle
+              </button>
+            </>
+          }
+        >
+          <p>Le format, le style des sous-titres, le logo et les réglages du son sont toujours gardés. Choisis le reste.</p>
+          <div className="stack">
+            <label className="field">
+              <span>Nom du modèle</span>
+              <input className="input" value={name} maxLength={80} onChange={(e) => {
+                setName(e.target.value);
+              }} />
+            </label>
+            <Check label="Textes" checked={parts.texts} onChange={(texts) => {
+              setParts({ ...parts, texts });
+            }} />
+            <Check label="Musique" checked={parts.music} onChange={(music) => {
+              setParts({ ...parts, music });
+            }} />
+            <Check label="Premier clip, comme intro" checked={parts.intro} onChange={(intro) => {
+              setParts({ ...parts, intro });
+            }} />
+            <Check label="Dernier clip, comme fin" checked={parts.outro} onChange={(outro) => {
+              setParts({ ...parts, outro });
+            }} />
+          </div>
+        </Dialog>
+      ) : null}
       {toDelete ? (
         <ConfirmDialog
           title="Supprimer ce projet ?"

@@ -72,7 +72,7 @@ export class MicSession {
     this.data = new Float32Array(this.analyser.fftSize);
   }
 
-  static async open(deviceId: string | null): Promise<MicSession> {
+  static async open(deviceId: string | null, raw: boolean): Promise<MicSession> {
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new MicError('Ce navigateur ne permet pas d’enregistrer le micro.', 'Utilise Chrome, Edge ou Safari à jour.');
     }
@@ -85,9 +85,10 @@ export class MicSession {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
+          // Micro brut : le traitement du navigateur, prévu pour les appels, abîme le son des vrais micros
+          echoCancellation: !raw,
+          noiseSuppression: !raw,
+          autoGainControl: !raw,
         },
       });
       return new MicSession(stream);

@@ -14,10 +14,23 @@ export function primeMedia(id: string, blob: Blob): void {
   blobs.set(id, blob);
 }
 
+/**
+ * Annonce le type d'un fichier vidéo qui n'en a pas (tous les fichiers relus depuis OPFS).
+ * Sans lui, Safari sur iPhone met des secondes à se déplacer dans la vidéo, ou ne la charge jamais.
+ */
+export async function withType(blob: Blob): Promise<Blob> {
+  if (blob.type) return blob;
+  const b = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
+  const ascii = String.fromCharCode(...b.subarray(4, 8));
+  const type = ['ftyp', 'moov', 'mdat', 'wide', 'free'].includes(ascii) ? 'video/mp4' : b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3 ? 'video/webm' : '';
+  return type ? blob.slice(0, blob.size, type) : blob;
+}
+
 export async function mediaBlob(id: string): Promise<Blob | null> {
   const cached = blobs.get(id);
   if (cached) return cached;
-  const blob = await loadMediaFile(id);
+  const stored = await loadMediaFile(id);
+  const blob = stored && (await withType(stored));
   if (blob) blobs.set(id, blob);
   return blob;
 }

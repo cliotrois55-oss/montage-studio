@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { player } from '../engine/player';
-import { drawText } from '../engine/render';
+import { drawText, orientedSize, overlayRect } from '../engine/render';
 import { ASPECTS } from '../lib/project';
-import { clamp, layoutVideo, projectDuration } from '../lib/timeline';
-import type { Crop, Project } from '../lib/types';
+import { cropAt } from '../lib/scene';
+import { clamp, layoutVideo, projectDuration, voiceEnd } from '../lib/timeline';
+import type { ItemRef, OverlayClip, Project } from '../lib/types';
+import { editCrop, sourceTimeAt } from '../store/actions';
 import { useEditor, useProject } from '../store/editor';
 import { usePlayback } from '../store/playback';
 import { useRecording } from '../store/recording';
@@ -57,34 +59,58 @@ function usePointerGesture(onMove: (dx: number, dy: number, scale: number) => vo
   };
 }
 
-function updateCrop(id: string, fn: (c: Crop) => Crop) {
-  useEditor.getState().apply((p) => ({
-    ...p,
-    videoClips: p.videoClips.map((c) => (c.id === id ? { ...c, crop: fn(c.crop) } : c)),
-  }));
-}
-
-function CropOverlay({ clipId, size }: { clipId: string; size: Size }) {
-  const gesture = usePointerGesture((dx, dy, scale) => {
-    updateCrop(clipId, (c) => ({
-      scale: clamp(c.scale * scale, 0.3, 5),
-      x: clamp(c.x + dx / size.w, -1.5, 1.5),
-      y: clamp(c.y + dy / size.h, -1.5, 1.5),
-    }));
-  });
+/** Molette sur l'élément : zoom. */
+function useWheelZoom(item: ItemRef, min: number, max: number) {
   const ref = useRef<HTMLDivElement>(null);
+  const { kind, id } = item;
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      updateCrop(clipId, (c) => ({ ...c, scale: clamp(c.scale * Math.exp(-e.deltaY * 0.0015), 0.3, 5) }));
+      editCrop({ kind, id }, (c) => ({ ...c, scale: clamp(c.scale * Math.exp(-e.deltaY * 0.0015), min, max) }));
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => {
       el.removeEventListener('wheel', onWheel);
     };
-  }, [clipId]);
+  }, [kind, id, min, max]);
+  return ref;
+}
+
+/** Cadre doré autour d'une image posée par-dessus la vidéo. */
+function OverlayFrame({ project, clip, size, time }: { project: Project; clip: OverlayClip; size: Size; time: number }) {
+  const item: ItemRef = { kind: 'overlay', id: clip.id };
+  const ref = useWheelZoom(item, 0.05, 3);
+  const gesture = usePointerGesture((dx, dy, scale) => {
+    editCrop(item, (c) => ({ scale: clamp(c.scale * scale, 0.05, 3), x: clamp(c.x + dx / size.w, -1, 1), y: clamp(c.y + dy / size.h, -1, 1) }));
+  });
+  const media = project.media.find((m) => m.id === clip.mediaId);
+  if (!media) return null;
+  const { w, h } = orientedSize(media, clip);
+  const box = overlayRect(w, h, size.w, size.h, cropAt(clip, sourceTimeAt(project, item, time) ?? clip.in));
+  return (
+    <div
+      ref={ref}
+      className="overlay-box"
+      data-testid="overlay-box"
+      aria-label="Image par-dessus : glisse pour déplacer, molette ou pincement pour agrandir"
+      style={{ left: box.x, top: box.y, width: box.w, height: box.h }}
+      {...gesture}
+    />
+  );
+}
+
+function CropOverlay({ clipId, size }: { clipId: string; size: Size }) {
+  const item: ItemRef = { kind: 'video', id: clipId };
+  const gesture = usePointerGesture((dx, dy, scale) => {
+    editCrop(item, (c) => ({
+      scale: clamp(c.scale * scale, 0.3, 5),
+      x: clamp(c.x + dx / size.w, -1.5, 1.5),
+      y: clamp(c.y + dy / size.h, -1.5, 1.5),
+    }));
+  });
+  const ref = useWheelZoom(item, 0.3, 5);
   return (
     <div
       ref={ref}
@@ -198,6 +224,9 @@ export function Preview() {
       if (placed && time >= placed.start && time < placed.end) {
         overlay = <CropOverlay clipId={selection.id} size={display} />;
       }
+    } else if (selection?.kind === 'overlay') {
+      const o = project.overlays?.find((x) => x.id === selection.id);
+      if (o && time >= o.start && time < voiceEnd(o)) overlay = <OverlayFrame project={project} clip={o} size={display} time={time} />;
     } else if (selection?.kind === 'text') {
       const t = project.textClips.find((x) => x.id === selection.id);
       if (t && time >= t.start && time < t.end) overlay = <TextOverlay project={project} textId={t.id} size={display} canvas={canvas} />;
@@ -228,7 +257,7 @@ export function Preview() {
         {empty && project.media.length === 0 ? (
           <div className="stage-empty" style={{ position: 'absolute' }}>
             <strong>Ajoute tes vidéos</strong>
-            Glisse tes rushs dans « Vidéos », ou clique sur « Importer ».
+            Glisse tes vidéos, photos et musiques dans « Médias », ou clique sur « Importer ».
           </div>
         ) : null}
       </div>

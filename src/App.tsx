@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
+import { ContextMenu } from './components/ContextMenu';
 import { Editor } from './components/Editor';
 import { Home } from './components/Home';
 import { Notices } from './components/Notices';
+import { forgetPrepared } from './engine/audioPrep';
+import { forgetImages } from './engine/imageCache';
 import { forgetAllMedia, mediaBlob } from './engine/mediaCache';
 import { player } from './engine/player';
 import { BROWSER_HELP, checkCompat } from './lib/compat';
@@ -33,8 +36,8 @@ async function checkMedia(p: Project) {
   if (missing.length) {
     notify({
       tone: 'error',
-      title: `${missing.length === 1 ? 'Une vidéo est introuvable' : `${missing.length} vidéos sont introuvables`} : ${missing.join(', ')}.`,
-      help: 'Les données du site ont peut-être été effacées. Réimporte ces vidéos, puis remplace les clips noirs.',
+      title: `${missing.length === 1 ? 'Un fichier est introuvable' : `${missing.length} fichiers sont introuvables`} : ${missing.join(', ')}.`,
+      help: 'Les données du site ont peut-être été effacées. Réimporte ces fichiers, puis remplace les clips noirs.',
     });
   }
 }
@@ -114,6 +117,8 @@ export function App() {
     await flushSave();
     player.reset();
     forgetAllMedia();
+    forgetPrepared();
+    forgetImages();
     useEditor.getState().close();
     rememberLastProject(null);
     setView('home');
@@ -123,6 +128,7 @@ export function App() {
     <>
       {view === 'home' ? <Home onOpen={(id) => void open(id)} onCreate={() => void create()} /> : null}
       {view === 'editor' ? <Editor onHome={() => void goHome()} compat={compat} /> : null}
+      <ContextMenu />
       <Notices />
     </>
   );

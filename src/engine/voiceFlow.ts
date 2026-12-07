@@ -14,8 +14,9 @@ import { create } from 'zustand';
 /** Déroulé de l'enregistrement de la voix : compte à rebours, prise, réécoute, garder/refaire. */
 
 const DEVICE_KEY = 'montage-studio:mic';
+const RAW_KEY = 'montage-studio:mic-brut';
 
-export const useMics = create<{ devices: MicDevice[]; deviceId: string | null }>(() => ({
+export const useMics = create<{ devices: MicDevice[]; deviceId: string | null; raw: boolean }>(() => ({
   devices: [],
   deviceId: (() => {
     try {
@@ -24,7 +25,26 @@ export const useMics = create<{ devices: MicDevice[]; deviceId: string | null }>
       return null;
     }
   })(),
+  raw: (() => {
+    try {
+      return localStorage.getItem(RAW_KEY) !== 'non';
+    } catch {
+      return true;
+    }
+  })(),
 }));
+
+/** Son naturel du micro, sans la réduction de bruit du navigateur. */
+export function setRawMic(raw: boolean): void {
+  useMics.setState({ raw });
+  try {
+    localStorage.setItem(RAW_KEY, raw ? 'oui' : 'non');
+  } catch {
+    // facultatif
+  }
+  session?.close();
+  session = null;
+}
 
 export function chooseMic(id: string): void {
   useMics.setState({ deviceId: id });
@@ -63,7 +83,7 @@ export async function refreshMics(): Promise<void> {
 
 async function ensureSession(): Promise<MicSession> {
   if (session) return session;
-  session = await MicSession.open(useMics.getState().deviceId);
+  session = await MicSession.open(useMics.getState().deviceId, useMics.getState().raw);
   void refreshMics();
   return session;
 }

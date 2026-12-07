@@ -139,7 +139,12 @@ export function retextCue(cue: SubtitleCue, text: string): SubtitleCue {
   const same =
     tokens.length === cue.words.length && tokens.every((t, i) => cue.words[i]?.text.toLowerCase() === t.toLowerCase());
   if (same) return { ...cue, words: cue.words.map((w, i) => ({ ...w, text: tokens[i] ?? w.text })) };
-  return { ...cue, words: distribute(tokens, cue.start, cue.end) };
+  // Les mots importants conservés restent mis en valeur
+  const strong = new Set(cue.words.filter((w) => w.strong).map((w) => w.text.toLowerCase()));
+  return {
+    ...cue,
+    words: distribute(tokens, cue.start, cue.end).map((w) => (strong.has(w.text.toLowerCase()) ? { ...w, strong: true } : w)),
+  };
 }
 
 /** Change les horaires d'un sous-titre en remettant les mots à l'échelle. */
@@ -150,7 +155,7 @@ export function retimeCue(cue: SubtitleCue, start: number, end: number): Subtitl
   const words =
     oldLen > 0
       ? cue.words.map((w) => ({
-          text: w.text,
+          ...w,
           start: s + ((w.start - cue.start) / oldLen) * (e - s),
           end: s + ((w.end - cue.start) / oldLen) * (e - s),
         }))
@@ -162,7 +167,7 @@ export function retimeCue(cue: SubtitleCue, start: number, end: number): Subtitl
   return { ...cue, start: s, end: e, words };
 }
 
-function distribute(tokens: readonly string[], start: number, end: number): Word[] {
+export function distribute(tokens: readonly string[], start: number, end: number): Word[] {
   const weights = tokens.map((t) => Math.max(1, t.length));
   const total = weights.reduce((a, b) => a + b, 0);
   let t = start;
@@ -216,4 +221,110 @@ export function detectLanguage(text: string): Language {
     if (/[àâçéèêëîïôûùœ]/.test(tok)) fr += 0.5;
   }
   return en > fr ? 'en' : 'fr';
+}
+
+/** Découpe un texte en sous-titres horodatés à partir d'un fichier .srt ou .vtt. */
+export function parseSrt(input: string): SubtitleCue[] {
+  const time = /(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{1,3})\s*-->\s*(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{1,3})/;
+  const sec = (h: string | undefined, m: string | undefined, s: string | undefined, ms: string | undefined) =>
+    Number(h ?? 0) * 3600 + Number(m ?? 0) * 60 + Number(s ?? 0) + Number((ms ?? '0').padEnd(3, '0')) / 1000;
+  const cues: SubtitleCue[] = [];
+  for (const block of input.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split(/\n\s*\n/)) {
+    const lines = block.split('\n');
+    const at = lines.findIndex((l) => time.test(l));
+    const m = at >= 0 ? time.exec(lines[at] ?? '') : null;
+    if (!m) continue;
+    const start = sec(m[1], m[2], m[3], m[4]);
+    const end = Math.max(start + 0.1, sec(m[5], m[6], m[7], m[8]));
+    const tokens = lines
+      .slice(at + 1)
+      .join(' ')
+      .replace(/<[^>]*>|\{[^}]*\}/g, '')
+      .split(/\s+/)
+      .filter(Boolean);
+    if (tokens.length) cues.push({ id: newId(), start, end, words: distribute(tokens, start, end) });
+  }
+  return cues.sort((a, b) => a.start - b.start);
+}
+
+/* ---------- Mots importants ---------- */
+
+const KEY_WORDS = new Set(
+  (
+    'dieu jésus christ seigneur esprit père fils foi grâce paix amour espérance salut vérité vie parole bible évangile prière prier croix péché pardon miséricorde lumière joie gloire royaume éternel éternelle éternité berger sauveur ressuscité résurrection bénédiction béni bénie sagesse liberté promesse alliance cœur âme force victoire jamais toujours important essentiel ' +
+    'god jesus lord spirit father son faith grace peace love hope salvation truth life word gospel prayer pray cross sin forgiveness mercy light joy glory kingdom eternal eternity shepherd savior saviour risen resurrection blessing blessed wisdom freedom promise covenant heart soul strength victory never always important essential'
+  ).split(' '),
+);
+const bare = (t: string) => t.toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '').replace(/^(?:l|d|qu|j|n|s|m|t|c)['’]/, '');
+
+/**
+ * Choisit les mots à mettre en valeur : vocabulaire de la foi et mots forts, sinon noms propres
+ * et chiffres, sinon le mot le plus long de la phrase. Un seul mot par sous-titre (deux s'il est long).
+ */
+export function autoEmphasis(cues: readonly SubtitleCue[]): SubtitleCue[] {
+  return cues.map((cue, ci) => {
+    const prev = cues[ci - 1];
+    const prevLast = prev?.words[prev.words.length - 1]?.text ?? '.';
+    const scores = cue.words.map((w, i) => {
+      const b = bare(w.text);
+      if (KEY_WORDS.has(b)) return 10 + b.length / 100;
+      if (/\d/.test(b)) return 6;
+      const before = i > 0 ? (cue.words[i - 1]?.text ?? '') : prevLast;
+      if (/^\p{Lu}\p{Ll}/u.test(w.text) && b.length > 2 && !SENTENCE_END.test(before)) return 5;
+      return b.length >= 8 && !FR.has(b) && !EN.has(b) ? 1 + b.length / 100 : 0;
+    });
+    const max = cue.words.length > 4 ? 2 : 1;
+    const ranked = scores.map((s, i) => ({ s, i })).filter((x) => x.s > 0).sort((a, b) => b.s - a.s);
+    // Le deuxième mot n'est retenu que s'il fait partie du vocabulaire fort
+    const picked = new Set(ranked.slice(0, max).filter((x, k) => k === 0 || x.s >= 10).map((x) => x.i));
+    return { ...cue, words: cue.words.map((w, i) => ({ ...w, strong: picked.has(i) ? true : undefined })) };
+  });
+}
+
+/* ---------- Traduction ---------- */
+
+export interface SentenceGroup {
+  /** Indices des sous-titres couverts */
+  from: number;
+  to: number;
+  text: string;
+}
+
+/** Regroupe les sous-titres en phrases : on traduit mieux une phrase entière que trois mots isolés. */
+export function sentenceGroups(cues: readonly SubtitleCue[], maxCues = 8): SentenceGroup[] {
+  const groups: SentenceGroup[] = [];
+  let from = 0;
+  cues.forEach((c, i) => {
+    const next = cues[i + 1];
+    const text = cueText(c);
+    if (!next || SENTENCE_END.test(text) || next.start - c.end > 1 || i - from + 1 >= maxCues) {
+      groups.push({ from, to: i, text: cues.slice(from, i + 1).map(cueText).join(' ') });
+      from = i + 1;
+    }
+  });
+  return groups;
+}
+
+/** Répartit une phrase traduite sur ses sous-titres, au prorata de la longueur du texte d'origine. */
+export function spreadTranslation(cues: readonly SubtitleCue[], group: SentenceGroup, translated: string): string[] {
+  const words = translated.split(/\s+/).filter(Boolean);
+  const part = cues.slice(group.from, group.to + 1);
+  const lens = part.map((c) => Math.max(1, cueText(c).length));
+  const total = lens.reduce((a, b) => a + b, 0);
+  const out: string[] = [];
+  let used = 0;
+  let acc = 0;
+  lens.forEach((l, i) => {
+    acc += l;
+    const end = i === lens.length - 1 ? words.length : Math.round((acc / total) * words.length);
+    out.push(words.slice(used, end).join(' '));
+    used = Math.max(used, end);
+  });
+  return out;
+}
+
+const FILLERS = new Set(['euh', 'heu', 'hum', 'hmm', 'mmh', 'bah', 'uh', 'um', 'uhm', 'erm', 'hm']);
+/** Hésitations repérées dans les sous-titres (« euh », « um »). */
+export function fillerRanges(cues: readonly SubtitleCue[]): { start: number; end: number }[] {
+  return cues.flatMap((c) => c.words.filter((w) => FILLERS.has(bare(w.text))).map((w) => ({ start: w.start, end: w.end })));
 }

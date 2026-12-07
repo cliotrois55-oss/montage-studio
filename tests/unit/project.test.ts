@@ -39,7 +39,7 @@ describe('sérialisation du projet', () => {
   it('écarte les clips dont le média a disparu et les valeurs invalides', () => {
     const raw = JSON.parse(serializeProject(sample())) as Record<string, unknown>;
     raw.media = [media('m1')];
-    raw.aspect = '4:3';
+    raw.aspect = '7:2';
     raw.textClips = [{ id: 't', style: 'néon', start: 2, end: 1 }, 'n’importe quoi'];
     const p = parseProject(raw);
     expect(p.voiceClips).toEqual([]);

@@ -1,5 +1,5 @@
 import { FRAME, snapToFrame } from './timecode';
-import type { Project, SubtitleCue, TextClip, VideoClip, VoiceClip } from './types';
+import type { OverlayClip, Project, SubtitleCue, TextClip, VideoClip, VoiceClip } from './types';
 import { newId } from './ids';
 
 /** Durée minimale d'un clip après rognage ou coupe (3 images). */
@@ -12,7 +12,10 @@ export interface PlacedVideoClip {
   end: number;
 }
 
-export const clipLength = (c: { in: number; out: number }): number => Math.max(0, c.out - c.in);
+export const speedOf = (c: { speed?: number }): number => c.speed ?? 1;
+
+/** Durée d'un clip sur la timeline (tient compte de la vitesse). */
+export const clipLength = (c: { in: number; out: number; speed?: number }): number => Math.max(0, c.out - c.in) / speedOf(c);
 
 /** Positionne les clips vidéo bout à bout (piste magnétique). */
 export function layoutVideo(clips: readonly VideoClip[]): PlacedVideoClip[] {
@@ -29,11 +32,12 @@ export function videoDuration(clips: readonly VideoClip[]): number {
 }
 
 /** Durée totale du montage : la piste vidéo fait foi, sinon le dernier élément. */
-export function projectDuration(p: Pick<Project, 'videoClips' | 'voiceClips' | 'textClips' | 'subtitles'>): number {
+export function projectDuration(p: Pick<Project, 'videoClips' | 'voiceClips' | 'textClips' | 'subtitles' | 'overlays'>): number {
   const v = videoDuration(p.videoClips);
   if (v > 0) return v;
   let end = 0;
   for (const c of p.voiceClips) end = Math.max(end, c.start + clipLength(c));
+  for (const c of p.overlays ?? []) end = Math.max(end, c.start + clipLength(c));
   for (const c of p.textClips) end = Math.max(end, c.end);
   for (const c of p.subtitles.cues) end = Math.max(end, c.end);
   return end;
@@ -57,9 +61,9 @@ export function splitVideoAt(
   if (!placed) return null;
   const offset = time - placed.start;
   if (offset < MIN_CLIP - 1e-9 || placed.end - time < MIN_CLIP - 1e-9) return null;
-  const cut = placed.clip.in + offset;
+  const cut = placed.clip.in + offset * speedOf(placed.clip);
   const left: VideoClip = { ...placed.clip, out: cut };
-  const right: VideoClip = { ...placed.clip, id: newId(), in: cut, crop: { ...placed.clip.crop } };
+  const right: VideoClip = { ...placed.clip, id: newId(), in: cut, crop: { ...placed.clip.crop }, transition: undefined };
   const next = [...clips];
   next.splice(placed.index, 1, left, right);
   return { clips: next, leftId: left.id, rightId: right.id };
@@ -69,17 +73,14 @@ export function splitVideoAt(
  * Rogne le début ou la fin d'un clip vidéo.
  * `delta` est le déplacement de la poignée en secondes (positif = vers la droite).
  */
-export function trimVideoClip(
-  clip: VideoClip,
-  edge: 'start' | 'end',
-  delta: number,
-  mediaDuration: number,
-): VideoClip {
+export function trimVideoClip<T extends VideoClip>(clip: T, edge: 'start' | 'end', delta: number, mediaDuration: number): T {
+  const speed = speedOf(clip);
+  const min = MIN_CLIP * speed;
   if (edge === 'start') {
-    const nextIn = clamp(snapToFrame(clip.in + delta), 0, clip.out - MIN_CLIP);
+    const nextIn = clamp(snapToFrame(clip.in + delta * speed), 0, clip.out - min);
     return { ...clip, in: Math.max(0, nextIn) };
   }
-  const nextOut = clamp(snapToFrame(clip.out + delta), clip.in + MIN_CLIP, mediaDuration);
+  const nextOut = clamp(snapToFrame(clip.out + delta * speed), clip.in + min, mediaDuration);
   return { ...clip, out: Math.min(mediaDuration, nextOut) };
 }
 
@@ -150,14 +151,14 @@ export function snapRange(
 
 /** Points d'aimantation : 0, tête de lecture, bords de tous les clips (sauf ceux exclus). */
 export function snapPoints(p: Project, playhead: number, excludeId?: string): number[] {
-  const pts = new Set<number>([0, playhead]);
+  const pts = new Set<number>([0, playhead, ...(p.markers ?? []).map((m) => m.t)]);
   for (const v of layoutVideo(p.videoClips)) {
     if (v.clip.id !== excludeId) {
       pts.add(v.start);
       pts.add(v.end);
     }
   }
-  for (const c of p.voiceClips) {
+  for (const c of [...p.voiceClips, ...(p.overlays ?? [])]) {
     if (c.id !== excludeId) {
       pts.add(c.start);
       pts.add(c.start + clipLength(c));
@@ -178,24 +179,26 @@ export function snapPoints(p: Project, playhead: number, excludeId?: string): nu
   return [...pts];
 }
 
-export function voiceEnd(c: VoiceClip): number {
+export function voiceEnd(c: VoiceClip | OverlayClip): number {
   return c.start + clipLength(c);
 }
 
-export function trimVoiceClip(clip: VoiceClip, edge: 'start' | 'end', delta: number, mediaDuration: number): VoiceClip {
+/** Rogne un clip à position libre (voix, musique, incrustation) : l'autre bord ne bouge pas. */
+export function trimVoiceClip<T extends VoiceClip | OverlayClip>(clip: T, edge: 'start' | 'end', delta: number, mediaDuration: number): T {
+  const speed = speedOf(clip);
   if (edge === 'start') {
-    const d = clamp(delta, -clip.in, clipLength(clip) - MIN_CLIP);
+    const d = clamp(delta, -clip.in / speed, clipLength(clip) - MIN_CLIP);
     const dd = clamp(d, -clip.start, Infinity);
-    return { ...clip, in: clip.in + dd, start: clip.start + dd };
+    return { ...clip, in: clip.in + dd * speed, start: clip.start + dd };
   }
-  const out = clamp(clip.out + delta, clip.in + MIN_CLIP, mediaDuration);
+  const out = clamp(clip.out + delta * speed, clip.in + MIN_CLIP * speed, mediaDuration);
   return { ...clip, out };
 }
 
-export function splitVoiceAt(clip: VoiceClip, t: number): [VoiceClip, VoiceClip] | null {
+export function splitVoiceAt<T extends VoiceClip | OverlayClip>(clip: T, t: number): [T, T] | null {
   const offset = t - clip.start;
   if (offset < MIN_CLIP || voiceEnd(clip) - t < MIN_CLIP) return null;
-  const cut = clip.in + offset;
+  const cut = clip.in + offset * speedOf(clip);
   return [
     { ...clip, out: cut },
     { ...clip, id: newId(), start: t, in: cut },

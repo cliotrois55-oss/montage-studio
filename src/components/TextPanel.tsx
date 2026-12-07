@@ -1,16 +1,21 @@
 import { player } from '../engine/player';
+import { TEXT_STYLE_IDS } from '../lib/project';
 import { MIN_CLIP } from '../lib/timeline';
 import type { TextClip, TextStyle } from '../lib/types';
 import { addText, deleteSelection, duplicateSelection, TEXT_DEFAULTS } from '../store/actions';
 import { useEditor, useProject } from '../store/editor';
+import { LookFields } from './controls';
 import { Icon } from './Icon';
 import { TimeInput } from './TimeInput';
 
-const STYLES: TextStyle[] = ['titre', 'bandeau', 'verset'];
+const STYLES = TEXT_STYLE_IDS.filter((s) => s !== 'emoji');
+const EMOJIS = ['🙏', '❤️', '✨', '🔥', '📖', '☕', '✝️', '🕊️', '🙌', '👇', '👉', '💡', '⭐', '🌿', '😊', '😭', '🎉', '✅'];
 
 function Swatch({ style }: { style: TextStyle }) {
   if (style === 'titre') return <span className="sw-titre">Titre</span>;
   if (style === 'bandeau') return <span className="sw-bandeau">Bandeau</span>;
+  if (style === 'simple') return <span className="sw-simple">Simple</span>;
+  if (style === 'contour') return <span className="sw-contour">CONTOUR</span>;
   return <span className="sw-verset">Verset</span>;
 }
 
@@ -40,6 +45,7 @@ export function TextEditor({ clip }: { clip: TextClip }) {
           }}
         />
       </label>
+      {clip.style === 'emoji' ? null : (
       <div className="field">
         <span className="field-label">Style</span>
         <div className="style-picker" role="group" aria-label="Style du texte">
@@ -59,6 +65,10 @@ export function TextEditor({ clip }: { clip: TextClip }) {
           ))}
         </div>
       </div>
+      )}
+      <LookFields look={clip} colorFallback={clip.style === 'bandeau' ? '#1d2230' : '#f7f3ea'} onChange={(patch) => {
+        update(clip.id, (c) => ({ ...c, ...patch }));
+      }} />
       <div className="row">
         <label className="field" style={{ flex: 1 }}>
           <span>Début</span>
@@ -124,6 +134,19 @@ export function TextPanel() {
               <span>Ajouter</span>
             </button>
           ))}
+        </div>
+        <div className="field">
+          <span className="field-label">Emojis et autocollants</span>
+          <div className="emoji-grid">
+            {EMOJIS.map((e) => (
+              <button key={e} type="button" aria-label={`Ajouter ${e}`} onClick={() => {
+                addText('emoji', e);
+              }}>
+                {e}
+              </button>
+            ))}
+          </div>
+          <p className="hint">Pour un autocollant en image, importe-le dans «&nbsp;Médias&nbsp;» puis pose-le par-dessus la vidéo.</p>
         </div>
       </section>
       {selected ? (

@@ -23,24 +23,29 @@ import {
   snap,
   snapPoints,
   snapRange,
+  speedOf,
   trimSpan,
   trimVideoClip,
   trimVoiceClip,
   voiceEnd,
-  type PlacedVideoClip,
 } from '../lib/timeline';
-import type { AudioTrack, MediaAsset, Project } from '../lib/types';
-import { addMusicClip, appendVideoClip, deleteSelection, duplicateSelection, splitAtPlayhead } from '../store/actions';
-import { MAX_ZOOM, MIN_ZOOM, useEditor, useProject } from '../store/editor';
+import type { ItemKind, ItemRef, Marker, MediaAsset, OverlayClip, Project, VideoClip, VoiceClip } from '../lib/types';
+import { addMusicClip, addOverlay, appendVideoClip, deleteSelection, duplicateSelection, removeMarkedRange, shiftItems, splitAtPlayhead, toggleMarker } from '../store/actions';
+import { currentProject, MAX_ZOOM, MIN_ZOOM, sameItem, selectedItems, useEditor, useProject } from '../store/editor';
 import { usePlayback } from '../store/playback';
 import { useRecording } from '../store/recording';
 import { Icon } from './Icon';
 import { AUDIO_DRAG_TYPE, MEDIA_DRAG_TYPE } from './MediaLibrary';
+import { openMenu } from './menuStore';
+import { clipMenu, emptyMenu } from './timelineMenu';
 
 const RULER_H = 26;
 const SNAP_PX = 8;
 
-type Kind = 'video' | 'voice' | 'text' | 'cue';
+const LONG_PRESS_MS = 500;
+const MAC = /Mac/.test(navigator.platform);
+
+type Kind = ItemKind;
 type Mode = 'move' | 'start' | 'end';
 
 interface DragState {
@@ -51,6 +56,8 @@ interface DragState {
   moved: boolean;
   base: Project;
   pointerId: number;
+  /** Déplacement de toute la sélection */
+  group: ItemRef[] | null;
 }
 
 /* ---------- Forme d'onde ---------- */
@@ -93,7 +100,7 @@ function Playhead({ zoom, onGrab }: { zoom: number; onGrab: (e: ReactPointerEven
 
 /* ---------- Règle ---------- */
 
-function Ruler({ zoom, width, onScrub }: { zoom: number; width: number; onScrub: (e: ReactPointerEvent) => void }) {
+function Ruler({ zoom, width, markers, onScrub }: { zoom: number; width: number; markers: readonly Marker[]; onScrub: (e: ReactPointerEvent) => void }) {
   const steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300];
   const major = steps.find((s) => s * zoom >= 80) ?? 300;
   const minor = major / (major >= 10 ? 5 : 2);
@@ -114,6 +121,9 @@ function Ruler({ zoom, width, onScrub }: { zoom: number; width: number; onScrub:
         <span key={tk.t.toFixed(3)} className={tk.major ? 'tick' : 'tick minor'} style={{ left: tk.t * zoom }}>
           {tk.major ? label(tk.t) : null}
         </span>
+      ))}
+      {markers.map((m) => (
+        <span key={`m${m.t.toFixed(3)}`} className={m.beat ? 'marker beat' : 'marker'} style={{ left: m.t * zoom }} data-testid={m.beat ? 'beat' : 'marker'} />
       ))}
     </div>
   );
@@ -167,6 +177,7 @@ function Clip({
       aria-label={label}
       className={`clip ${className}`}
       data-kind={kind}
+      data-id={id}
       data-testid={`clip-${kind}`}
       data-dragging={dragging ? 'true' : undefined}
       style={{ left, width: Math.max(4, width), touchAction: selected ? 'none' : 'pan-x', ...vertical, ...style }}
@@ -196,16 +207,16 @@ function Clip({
   );
 }
 
-function VideoThumbs({ media, placed, zoom, trackH }: { media: MediaAsset; placed: PlacedVideoClip; zoom: number; trackH: number }) {
+function VideoThumbs({ media, clip, zoom, trackH }: { media: MediaAsset; clip: VideoClip; zoom: number; trackH: number }) {
   const thumbs = media.thumbnails;
   if (!thumbs.length) return null;
   const tileW = Math.max(24, (trackH - 10) * (media.width / Math.max(1, media.height)));
-  const width = (placed.end - placed.start) * zoom;
+  const width = clipLength(clip) * zoom;
   const count = Math.min(60, Math.ceil(width / tileW));
   return (
     <>
       {Array.from({ length: count }, (_, i) => {
-        const t = placed.clip.in + ((i + 0.5) * tileW) / zoom;
+        const t = clip.in + (((i + 0.5) * tileW) / zoom) * speedOf(clip);
         const idx = Math.min(thumbs.length - 1, Math.max(0, Math.floor((t / Math.max(0.001, media.duration)) * thumbs.length)));
         return (
           <span
@@ -229,6 +240,8 @@ function VideoThumbs({ media, placed, zoom, trackH }: { media: MediaAsset; place
   );
 }
 
+const speedTag = (c: { speed?: number }) => (speedOf(c) !== 1 ? `×${speedOf(c).toString().replace('.', ',')} ` : '');
+
 /* ---------- Timeline ---------- */
 
 export function Timeline() {
@@ -236,6 +249,10 @@ export function Timeline() {
   const zoom = useEditor((s) => s.zoom);
   const setZoom = useEditor((s) => s.setZoom);
   const selection = useEditor((s) => s.selection);
+  const extra = useEditor((s) => s.extra);
+  const range = useEditor((s) => s.range);
+  const [multi, setMulti] = useState(false);
+  const press = useRef<{ x: number; y: number; timer: number } | null>(null);
   const recPhase = useRecording((s) => s.phase);
   const recStart = useRecording((s) => s.start);
   const recElapsed = useRecording((s) => s.elapsed);
@@ -246,11 +263,12 @@ export function Timeline() {
   const [snapAt, setSnapAt] = useState<number | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
   const [musicDrop, setMusicDrop] = useState(false);
-  const showMusic = !!project && (project.voiceClips.some((c) => c.track === 'music') || project.media.some((m) => m.imported));
-  const trackCount = showMusic ? 5 : 4;
+  const showMusic = !!project && (project.voiceClips.some((c) => c.track !== 'voice') || project.media.some((m) => m.imported));
+  const showOverlays = !!project?.overlays?.length;
+  const trackCount = 4 + (showMusic ? 1 : 0) + (showOverlays ? 1 : 0);
   const [viewW, setViewW] = useState(800);
   const [viewH, setViewH] = useState(0);
-  const trackH = viewH > 0 ? Math.max(40, Math.min(64, Math.floor((viewH - RULER_H - 4) / trackCount))) : 52;
+  const trackH = viewH > 0 ? Math.max(28, Math.min(64, Math.floor((viewH - RULER_H - 4) / trackCount))) : 52;
   const fittedFor = useRef<string | null>(null);
   // Cible de dépôt la plus récente, lisible depuis les écouteurs natifs
   const lastTarget = useRef<number | null>(null);
@@ -313,7 +331,7 @@ export function Timeline() {
   const previewLayout =
     videoDrag && dragFrom >= 0 ? layoutVideo(moveVideoClip(project.videoClips, dragFrom, videoDrag.target)) : layout;
   const mediaById = new Map(project.media.map((m) => [m.id, m]));
-  const isSel = (kind: Kind, id: string) => selection?.kind === kind && selection.id === id;
+  const isSel = (kind: Kind, id: string) => (selection?.kind === kind && selection.id === id) || extra.some((x) => x.kind === kind && x.id === id);
 
   const timeAt = (clientX: number) => {
     const el = scroller.current;
@@ -349,7 +367,15 @@ export function Timeline() {
     if (e.button !== 0) return;
     const ed = useEditor.getState();
     const already = isSel(kind, id);
-    ed.select({ kind, id });
+    // Ctrl + clic sur Mac ouvre le menu
+    if (MAC && e.ctrlKey) return;
+    if (multi || e.shiftKey || e.metaKey || e.ctrlKey) {
+      e.preventDefault();
+      ed.toggleSelect({ kind, id });
+      return;
+    }
+    const group = already && extra.length > 0 && mode === 'move' && kind !== 'video' ? selectedItems() : null;
+    if (!group) ed.select({ kind, id });
     if (kind === 'cue') {
       const cue = project.subtitles.cues.find((c) => c.id === id);
       if (cue && mode === 'move') player.seek(cue.start);
@@ -358,7 +384,7 @@ export function Timeline() {
     if (e.pointerType === 'touch' && !already) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
-    drag.current = { kind, id, mode, startX: e.clientX, moved: false, base: project, pointerId: e.pointerId };
+    drag.current = { kind, id, mode, startX: e.clientX, moved: false, base: project, pointerId: e.pointerId, group };
     const target = e.currentTarget as HTMLElement;
     const move = (ev: PointerEvent) => {
       onDragMove(ev);
@@ -390,6 +416,29 @@ export function Timeline() {
     const points = snapPoints(base, playhead, d.id);
     const apply = useEditor.getState().apply;
 
+    if (d.group) {
+      const items = [...base.voiceClips, ...(base.overlays ?? []), ...base.textClips, ...base.subtitles.cues];
+      const grabbed = items.find((c) => c.id === d.id);
+      if (!grabbed) return;
+      const length = 'in' in grabbed ? clipLength(grabbed) : grabbed.end - grabbed.start;
+      const moving = new Set(d.group.map((x) => x.id));
+      const still = snapPoints(
+        {
+          ...base,
+          voiceClips: base.voiceClips.filter((c) => !moving.has(c.id)),
+          overlays: base.overlays?.filter((c) => !moving.has(c.id)),
+          textClips: base.textClips.filter((c) => !moving.has(c.id)),
+          subtitles: { ...base.subtitles, cues: base.subtitles.cues.filter((c) => !moving.has(c.id)) },
+        },
+        playhead,
+      );
+      const r = snapRange(grabbed.start + dx, length, still, thr);
+      setSnapAt(r.snapped);
+      const group = d.group;
+      apply(() => shiftItems(base, group, r.start - grabbed.start));
+      return;
+    }
+
     if (d.kind === 'video') {
       const placedBase = layoutVideo(base.videoClips);
       const placed = placedBase.find((p) => p.clip.id === d.id);
@@ -414,22 +463,30 @@ export function Timeline() {
       return;
     }
 
-    if (d.kind === 'voice') {
-      const clip = base.voiceClips.find((c) => c.id === d.id);
-      const media = clip && base.media.find((m) => m.id === clip.mediaId);
-      if (!clip || !media) return;
-      let next = clip;
-      if (d.mode === 'move') {
-        const r = snapRange(clip.start + dx, clipLength(clip), points, thr);
-        setSnapAt(r.snapped);
-        next = { ...clip, start: r.start };
-      } else {
+    if (d.kind === 'voice' || d.kind === 'overlay') {
+      const edit = <T extends VoiceClip | OverlayClip>(clip: T, max: number): T => {
+        if (d.mode === 'move') {
+          const r = snapRange(clip.start + dx, clipLength(clip), points, thr);
+          setSnapAt(r.snapped);
+          return { ...clip, start: r.start };
+        }
         const edge = d.mode === 'start' ? clip.start : voiceEnd(clip);
         const s = snap(edge + dx, points, thr);
         setSnapAt(s.snapped);
-        next = trimVoiceClip(clip, d.mode, s.value - edge, media.duration);
+        return trimVoiceClip(clip, d.mode, s.value - edge, max);
+      };
+      const durationOf = (c: VoiceClip | OverlayClip) => base.media.find((m) => m.id === c.mediaId)?.duration ?? c.out;
+      if (d.kind === 'voice') {
+        const clip = base.voiceClips.find((c) => c.id === d.id);
+        if (!clip) return;
+        const next = edit(clip, durationOf(clip));
+        apply((p) => ({ ...p, voiceClips: p.voiceClips.map((c) => (c.id === d.id ? next : c)) }));
+      } else {
+        const clip = base.overlays?.find((c) => c.id === d.id);
+        if (!clip) return;
+        const next = edit(clip, durationOf(clip));
+        apply((p) => ({ ...p, overlays: p.overlays?.map((c) => (c.id === d.id ? next : c)) }));
       }
-      apply((p) => ({ ...p, voiceClips: p.voiceClips.map((c) => (c.id === d.id ? next : c)) }));
       return;
     }
 
@@ -463,7 +520,7 @@ export function Timeline() {
               start,
               end,
               words: c.words.map((w) => ({
-                text: w.text,
+                ...w,
                 start: start + (w.start - c.start) * (d.mode === 'move' ? 1 : scale),
                 end: start + (w.end - c.start) * (d.mode === 'move' ? 1 : scale),
               })),
@@ -490,7 +547,11 @@ export function Timeline() {
       }
       return;
     }
-    if (!d.moved) return;
+    if (!d.moved) {
+      // Simple clic dans une sélection multiple : on garde seulement cet élément
+      if (d.group && !cancelled) useEditor.getState().select({ kind: d.kind, id: d.id });
+      return;
+    }
     if (cancelled) useEditor.getState().cancelGesture();
     else useEditor.getState().endGesture();
   };
@@ -503,11 +564,10 @@ export function Timeline() {
     return index;
   };
 
-  const audioTrack = (track: AudioTrack) => {
-    const clips = project.voiceClips.filter((c) => c.track === track);
+  const audioTrack = (isMusic: boolean) => {
+    const clips = project.voiceClips.filter((c) => (c.track === 'voice') !== isMusic);
     const lanes = assignLanes(clips, (c) => ({ start: c.start, end: voiceEnd(c) }));
     const count = Math.max(1, ...[...lanes.values()].map((l) => l + 1));
-    const isMusic = track === 'music';
     return clips.map((c) => {
       const media = mediaById.get(c.mediaId);
       const h = inner / count;
@@ -521,17 +581,23 @@ export function Timeline() {
           width={clipLength(c) * zoom}
           top={5 + (lanes.get(c.id) ?? 0) * h}
           height={h - (count > 1 ? 2 : 0)}
-          label={`${isMusic ? 'Musique ' : ''}${media?.name ?? fallback}, ${clipLength(c).toFixed(1)} secondes`}
+          label={`${c.track === 'sfx' ? 'Bruitage ' : isMusic ? 'Musique ' : ''}${media?.name ?? fallback}, ${clipLength(c).toFixed(1)} secondes`}
           selected={isSel('voice', c.id)}
-          className={isMusic ? 'clip-music' : 'clip-voice'}
+          className={c.track === 'sfx' ? 'clip-sfx' : isMusic ? 'clip-music' : 'clip-voice'}
           onStart={onStart}
         >
           {media ? <Wave peaks={media.peaks} from={c.in} to={c.out} rate={PEAKS_PER_SECOND} color={isMusic ? '#B79BD8' : '#E5484D'} /> : null}
-          <span className="clip-label">{media?.name ?? fallback}</span>
+          <span className="clip-label">
+            {speedTag(c)}
+            {media?.name ?? fallback}
+          </span>
         </Clip>
       );
     });
   };
+  const overlays = project.overlays ?? [];
+  const overlayLanes = assignLanes(overlays, (c) => ({ start: c.start, end: voiceEnd(c) }));
+  const overlayLaneCount = Math.max(1, ...[...overlayLanes.values()].map((l) => l + 1));
   const textLanes = assignLanes(project.textClips, (c) => c);
   const textLaneCount = Math.max(1, ...[...textLanes.values()].map((l) => l + 1));
   const inner = trackH - 10;
@@ -540,6 +606,27 @@ export function Timeline() {
     const p = layout[index];
     if (p) return p.start * zoom;
     return (layout[layout.length - 1]?.end ?? 0) * zoom;
+  };
+
+  /* --- Menu du clic droit, ou appui long au doigt --- */
+  const menuAt = (target: EventTarget | null, x: number, y: number) => {
+    const p = currentProject();
+    if (!p || recPhase !== 'idle') return;
+    const el = target instanceof Element ? target.closest<HTMLElement>('.clip[data-id]') : null;
+    const t = timeAt(x);
+    const kind = el?.dataset.kind as Kind | undefined;
+    const id = el?.dataset.id;
+    if (!kind || !id) {
+      openMenu(x, y, emptyMenu(t));
+      return;
+    }
+    const ref: ItemRef = { kind, id };
+    if (!selectedItems().some((s) => sameItem(s, ref))) useEditor.getState().select(ref);
+    openMenu(x, y, clipMenu(p, ref, t));
+  };
+  const endPress = () => {
+    if (press.current) window.clearTimeout(press.current.timer);
+    press.current = null;
   };
 
   const zoomBy = (f: number) => {
@@ -561,6 +648,29 @@ export function Timeline() {
           <Icon name="trash" size={16} />
           <span className="hide-mobile">Supprimer</span>
         </button>
+        <button type="button" className="btn btn-ghost btn-icon btn-sm" title="Poser ou retirer un repère (M)" aria-label="Poser ou retirer un repère" onClick={() => {
+          toggleMarker();
+        }}>
+          <Icon name="flag" size={16} />
+        </button>
+        <button type="button" className="btn btn-ghost btn-icon btn-sm" title="Sélectionner plusieurs éléments (Maj + clic)" aria-label="Sélectionner plusieurs éléments" aria-pressed={multi} onClick={() => {
+          setMulti(!multi);
+        }}>
+          <Icon name="layers" size={16} />
+        </button>
+        {range ? (
+          <span className="range-tools">
+            <button type="button" className="btn btn-sm" disabled={range.start === null || range.end === null} onClick={removeMarkedRange} data-testid="remove-range">
+              <Icon name="scissors" size={16} />
+              Retirer le passage
+            </button>
+            <button type="button" className="btn btn-ghost btn-icon btn-sm" aria-label="Oublier le passage marqué" onClick={() => {
+              useEditor.getState().setRange(null);
+            }}>
+              <Icon name="close" size={16} />
+            </button>
+          </span>
+        ) : null}
         <span className="tool-sep" aria-hidden="true" />
         <button type="button" className="btn btn-ghost btn-icon btn-sm" aria-label="Dézoomer la timeline" onClick={() => {
           zoomBy(1 / 1.4);
@@ -600,6 +710,12 @@ export function Timeline() {
       <div className="timeline-body">
         <div className="track-heads" aria-hidden="true">
           <div />
+          {showOverlays ? (
+            <div className="track-head">
+              <Icon name="layers" size={16} />
+              <span>Par-dessus</span>
+            </div>
+          ) : null}
           <div className="track-head">
             <Icon name="film" size={16} />
             <span>Vidéo</span>
@@ -624,8 +740,94 @@ export function Timeline() {
           </div>
         </div>
         <div className="tracks-scroll" ref={scroller} data-testid="timeline-scroll">
-          <div className="tracks" style={{ width: contentW }}>
-            <Ruler zoom={zoom} width={contentW} onScrub={scrub} />
+          <div
+            className="tracks"
+            style={{ width: contentW }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              endPress();
+              menuAt(e.target, e.clientX, e.clientY);
+            }}
+            onPointerDownCapture={(e) => {
+              endPress();
+              if (e.pointerType !== 'touch' || !e.isPrimary) return;
+              const { clientX: x, clientY: y, target } = e;
+              press.current = {
+                x,
+                y,
+                timer: window.setTimeout(() => {
+                  press.current = null;
+                  if (drag.current?.moved) return;
+                  drag.current = null;
+                  menuAt(target, x, y);
+                }, LONG_PRESS_MS),
+              };
+            }}
+            onPointerMoveCapture={(e) => {
+              if (press.current && Math.hypot(e.clientX - press.current.x, e.clientY - press.current.y) > 8) endPress();
+            }}
+            onPointerUpCapture={endPress}
+            onPointerCancelCapture={endPress}
+          >
+            <Ruler zoom={zoom} width={contentW} markers={project.markers ?? []} onScrub={scrub} />
+            {range ? (
+              <span
+                className="range-band"
+                data-testid="range-band"
+                style={{
+                  left: (range.start ?? range.end ?? 0) * zoom,
+                  width: range.start !== null && range.end !== null ? (range.end - range.start) * zoom : 2,
+                }}
+              />
+            ) : null}
+
+            {showOverlays ? (
+              <div
+                className="track"
+                data-testid="overlay-track"
+                onPointerDown={(e) => {
+                  if (e.target === e.currentTarget) {
+                    useEditor.getState().select(null);
+                    scrub(e);
+                  }
+                }}
+                onDragOver={(e) => {
+                  if (e.dataTransfer.types.includes(MEDIA_DRAG_TYPE) && !e.dataTransfer.types.includes(AUDIO_DRAG_TYPE)) e.preventDefault();
+                }}
+                onDrop={(e) => {
+                  const id = e.dataTransfer.getData(MEDIA_DRAG_TYPE);
+                  if (!id) return;
+                  e.preventDefault();
+                  addOverlay(id, snapToFrame(timeAt(e.clientX)));
+                }}
+              >
+                {overlays.map((c) => {
+                  const media = mediaById.get(c.mediaId);
+                  const h = inner / overlayLaneCount;
+                  return (
+                    <Clip
+                      key={c.id}
+                      kind="overlay"
+                      id={c.id}
+                      left={c.start * zoom}
+                      width={clipLength(c) * zoom}
+                      top={5 + (overlayLanes.get(c.id) ?? 0) * h}
+                      height={h - (overlayLaneCount > 1 ? 2 : 0)}
+                      label={`Par-dessus : ${media?.name ?? 'média'}, ${clipLength(c).toFixed(1)} secondes`}
+                      selected={isSel('overlay', c.id)}
+                      className="clip-video clip-overlay"
+                      onStart={onStart}
+                    >
+                      {media ? <VideoThumbs media={media} clip={c} zoom={zoom} trackH={h + 10} /> : null}
+                      <span className="clip-label">
+                        {speedTag(c)}
+                        {media?.name ?? 'Média'}
+                      </span>
+                    </Clip>
+                  );
+                })}
+              </div>
+            ) : null}
 
             {/* Piste vidéo */}
             <div
@@ -672,8 +874,11 @@ export function Timeline() {
                     dragging={dragging}
                     onStart={onStart}
                   >
-                    {media ? <VideoThumbs media={media} placed={p} zoom={zoom} trackH={trackH} /> : null}
-                    <span className="clip-label">{media?.name ?? 'Vidéo'}</span>
+                    {media ? <VideoThumbs media={media} clip={p.clip} zoom={zoom} trackH={trackH} /> : null}
+                    <span className="clip-label">
+                      {speedTag(p.clip)}
+                      {media?.name ?? 'Vidéo'}
+                    </span>
                     {p.clip.muted && media?.hasAudio ? (
                       <span className="clip-muted" title="Son coupé">
                         <Icon name="mute" size={14} />
@@ -682,6 +887,11 @@ export function Timeline() {
                   </Clip>
                 );
               })}
+              {videoDrag
+                ? null
+                : layout.slice(1).map((p) =>
+                    p.clip.transition ? <span key={`t${p.clip.id}`} className="transition-mark" data-testid="transition-mark" style={{ left: p.start * zoom }} /> : null,
+                  )}
               {videoDrag ? <span className="drop-marker" style={{ left: (previewLayout[videoDrag.target]?.start ?? 0) * zoom }} /> : null}
               {dropIndex !== null ? <span className="drop-marker" style={{ left: markerLeft(dropIndex) }} /> : null}
               {layout.length === 0 ? <span className="timeline-empty" style={{ top: 16 }}>Tes vidéos s’enchaîneront ici.</span> : null}
@@ -697,7 +907,7 @@ export function Timeline() {
                 }
               }}
             >
-              {audioTrack('voice')}
+              {audioTrack(false)}
               {recPhase === 'recording' ? (
                 <div className="clip clip-live" style={{ left: recStart * zoom, width: Math.max(2, recElapsed * zoom) }} aria-hidden="true">
                   <Wave peaks={recLevels} from={0} to={recElapsed} rate={FPS} color="#FFFFFF" />
@@ -734,7 +944,7 @@ export function Timeline() {
                   }
                 }}
               >
-                {audioTrack('music')}
+                {audioTrack(true)}
               </div>
             ) : null}
 

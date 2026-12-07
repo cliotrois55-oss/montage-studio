@@ -299,3 +299,15 @@ export async function aacTrackToMp4(blob: Blob, track: AacTrack): Promise<ArrayB
   muxer.finalize();
   return muxer.target.buffer;
 }
+
+/** Vrai si le fichier annonce une piste son (MP4, MOV ou MKV), même dans un format que le navigateur ne lit pas. */
+export async function declaresSound(blob: Blob): Promise<boolean> {
+  const head = new TextDecoder('latin1').decode(await blob.slice(0, 512 * 1024).arrayBuffer());
+  if (head.startsWith('\x1a\x45\xdf\xa3')) return /A_(AC3|EAC3|DTS|TRUEHD|MPEG|AAC|PCM|FLAC|VORBIS|OPUS|ALAC|MS)/.test(head);
+  try {
+    const moov = await readMoov(blob);
+    return moov !== null && new TextDecoder('latin1').decode(moov).includes('soun');
+  } catch {
+    return false;
+  }
+}
